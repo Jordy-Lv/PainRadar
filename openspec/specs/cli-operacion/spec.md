@@ -71,3 +71,55 @@ garantizada de divergencia entre lo migrado y lo usado.
 - **WHEN** el usuario ejecuta la migración en una instalación nueva
 - **THEN** el esquema queda creado en la ubicación configurada, creando el
   directorio si no existía
+
+### Requirement: Procesamiento manual de oportunidades pendientes
+
+El sistema SHALL ofrecer un comando para ejecutar bajo demanda el pipeline de
+filtrado, clasificación, redacción y notificación sobre las oportunidades ya
+almacenadas que aún estén pendientes, permitiendo filtrar por carril, limitar el
+lote y operar en modo sin efectos externos.
+
+#### Scenario: Procesamiento manual de un carril
+
+- **WHEN** el usuario ejecuta el comando de procesamiento indicando un carril
+- **THEN** el sistema evalúa las oportunidades pendientes de ese carril e
+  informa cuántas superaron las reglas, cuántas recibieron borrador y cuántas se
+  notificaron
+
+### Requirement: Ejecución del ciclo completo y modo continuo
+
+El sistema SHALL ofrecer un comando que ejecute el ciclo completo de PainRadar,
+permitiendo tanto una pasada única de todas las fuentes configuradas como la
+ejecución continua mediante el planificador periódico.
+
+#### Scenario: Pasada única desde terminal
+
+- **WHEN** el usuario ejecuta el comando de ejecución con la opción de pasada
+  única
+- **THEN** el sistema corre un ciclo sobre las fuentes configuradas aplicando el
+  modo activo y termina al finalizar
+
+### Requirement: Consulta y envío manual de reportes desde terminal
+
+El sistema SHALL ofrecer un comando que muestre en terminal el reporte de uno o
+ambos carriles para una ventana de días configurable y permita enviarlo bajo
+demanda a los bots de Telegram configurados.
+
+#### Scenario: Visualización de reporte de una semana
+
+- **WHEN** el usuario ejecuta el comando de reporte indicando un número de días
+- **THEN** ve en terminal las métricas de embudo y el desglose por vertical de
+  los carriles seleccionados
+
+### Requirement: Actualización manual de resultados diferidos
+
+El sistema SHALL ofrecer un comando para actualizar el estado del registro de
+resultado de una oportunidad existente (`replied`, `won`, `lost`, `accepted`,
+`ignored`, `discarded`) junto con una nota opcional.
+
+#### Scenario: Registro de respuesta de cliente sobre una postulación
+
+- **WHEN** el usuario actualiza el resultado de una oportunidad existente a
+  respondida indicando una nota
+- **THEN** el registro cambia al nuevo estado, conserva la nota y actualiza su
+  marca temporal

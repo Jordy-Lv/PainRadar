@@ -1,0 +1,16 @@
+{
+  "id": "msg_01DraftProposal",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-4-5-20251001",
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"body\": \"Para migrar vuestro esquema de SQL Server a PostgreSQL sin corte prolongado conviene separar la conversión de tipos y procedimientos T-SQL a PL/pgSQL de la carga incremental con validación de conteos y checksums por tabla. He resuelto migraciones similares cuidando índices compuestos, secuencias e integridad referencial. ¿Tenéis triggers o jobs de SQL Server Agent que también deban trasladarse a pg_cron o un pipeline externo?\", \"angle\": \"Migración controlada SQL Server a PostgreSQL con validación de integridad\", \"suggested_rate\": 1100.0}"
+    }
+  ],
+  "usage": {
+    "input_tokens": 510,
+    "output_tokens": 145
+  }
+}
