@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "result": {
+    "message_id": 701,
+    "chat": {
+      "id": 998877,
+      "type": "private"
+    },
+    "text": "ok"
+  }
+}
