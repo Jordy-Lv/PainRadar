@@ -108,6 +108,25 @@ class TelegramNotifier:
             )
         return body.get("result")
 
+    async def send_html_message(self, track: Track, html_text: str) -> int:
+        """Envía un mensaje HTML arbitrario (p. ej. reporte semanal) al bot del carril."""
+        _, chat_id = self.credentials_for(track)
+        if not self.is_configured(track) or not chat_id:
+            raise TelegramNotConfigured(
+                f"Faltan credenciales de Telegram para el carril {track}"
+            )
+        result = await self._api_call(
+            track,
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": html_text[:MAX_TELEGRAM_TEXT],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+        )
+        return int(result.get("message_id", 0)) if isinstance(result, dict) else 0
+
     async def notify_opportunity(
         self,
         session: Session,

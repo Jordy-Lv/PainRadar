@@ -161,7 +161,7 @@ def test_scheduler_programa_solo_lo_configurado(profiles: Profiles) -> None:
     )
     job_ids = {job.id for job in sched.get_jobs()}
 
-    assert job_ids == {"source:github", "telegram:callbacks"}
+    assert job_ids == {"source:github", "telegram:callbacks", "reports:weekly"}
 
 
 def test_cli_sources_profile_y_process_dry_run(monkeypatch: Any, tmp_path: Any) -> None:

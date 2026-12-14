@@ -28,10 +28,16 @@ from painradar.notify.telegram import TelegramError, TelegramNotifier
 from painradar.pipeline.ingest import IngestResult, ingest_source
 from painradar.pipeline.process import ProcessStats, process_pending_opportunities
 from painradar.pipeline.rules import GithubRepoCache
+from painradar.reports import (
+    build_contrib_report,
+    build_sales_report,
+    format_contrib_report_telegram,
+    format_sales_report_telegram,
+)
 from painradar.sources import (
     ADAPTERS,
     DEFAULT_POLL_INTERVALS,
-    HttpSourceAdapter,
+    SourceAdapter,
     build_adapter,
 )
 
@@ -50,7 +56,7 @@ class CycleSummary:
 
 def _make_adapter(
     source_name: str, *, settings: Settings, profiles: Profiles
-) -> HttpSourceAdapter:
+) -> SourceAdapter:
     cls = ADAPTERS[source_name]
     params = inspect.signature(cls).parameters
     kwargs: dict[str, object] = {"settings": settings}
@@ -117,6 +123,38 @@ async def poll_telegram_callbacks_job(
         except TelegramError as exc:
             log.warning("scheduler.telegram_poll_error", track=str(track), error=str(exc))
     return total
+
+
+async def send_weekly_reports_job(
+    *,
+    notifier: TelegramNotifier,
+    session_scope_fn: SessionScopeFn = session_scope,
+    profiles: Profiles | None = None,
+    days: int = 7,
+) -> dict[Track, int]:
+    """Genera y envía el reporte semanal de cada carril a su propio bot."""
+    prof = profiles or get_profiles()
+    sent: dict[Track, int] = {}
+
+    with session_scope_fn() as session:
+        sales_rep = build_sales_report(session, days=days, profiles=prof)
+        contrib_rep = build_contrib_report(session, days=days, profiles=prof)
+
+    payloads = {
+        Track.SALES: format_sales_report_telegram(sales_rep),
+        Track.CONTRIB: format_contrib_report_telegram(contrib_rep),
+    }
+    for track, html_text in payloads.items():
+        if not notifier.is_configured(track):
+            continue
+        try:
+            msg_id = await notifier.send_html_message(track, html_text)
+            sent[track] = msg_id
+            log.info("scheduler.reporte_enviado", track=str(track), message_id=msg_id)
+        except TelegramError as exc:
+            log.error("scheduler.reporte_error", track=str(track), error=str(exc))
+
+    return sent
 
 
 async def run_once(
@@ -242,6 +280,29 @@ def build_scheduler(
             "scheduler.telegram_programado",
             interval_s=max(2, settings.telegram_poll_seconds),
         )
+
+        if settings.weekly_report_enabled:
+            scheduler.add_job(
+                send_weekly_reports_job,
+                trigger="cron",
+                day_of_week=settings.weekly_report_day,
+                hour=settings.weekly_report_hour_utc,
+                minute=0,
+                id="reports:weekly",
+                kwargs={
+                    "notifier": notifier,
+                    "session_scope_fn": session_scope_fn,
+                    "profiles": profiles,
+                    "days": 7,
+                },
+                max_instances=1,
+                coalesce=True,
+            )
+            log.info(
+                "scheduler.reporte_semanal_programado",
+                day=settings.weekly_report_day,
+                hour_utc=settings.weekly_report_hour_utc,
+            )
 
     return scheduler
 

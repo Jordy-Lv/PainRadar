@@ -25,10 +25,15 @@ class Settings(BaseSettings):
     freelancer_oauth_token: str | None = None
     freelancer_env: Literal["prod", "sandbox"] = "prod"
     imap_host: str | None = None
+    imap_port: int = 993
     imap_user: str | None = None
     imap_password: str | None = None
+    imap_folder: str = "INBOX"
+    imap_lookback_days: int = 3
     upwork_client_id: str | None = None
     upwork_client_secret: str | None = None
+    upwork_access_token: str | None = None
+    upwork_refresh_token: str | None = None
 
     # track contrib
     github_token: str | None = None
@@ -47,6 +52,9 @@ class Settings(BaseSettings):
     telegram_contrib_bot_token: str | None = None
     telegram_contrib_chat_id: str | None = None
     telegram_poll_seconds: int = 10
+    weekly_report_enabled: bool = True
+    weekly_report_day: str = "sun"
+    weekly_report_hour_utc: int = 20
 
     database_url: str = "sqlite:///data/painradar.db"
     mode: Literal["discovery", "live"] = "discovery"

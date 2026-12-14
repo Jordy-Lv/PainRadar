@@ -6,7 +6,7 @@ publica ni postula solo.**
 
 | Carril | Qué busca | Dónde | Bot |
 |---|---|---|---|
-| `sales` | Trabajo pagado | Freelancer.com (API oficial), Workana (IMAP), Upwork (GraphQL, fase 3) | Bot de ventas |
+| `sales` | Trabajo pagado | Freelancer.com (API oficial), Workana (IMAP), Upwork (GraphQL) | Bot de ventas |
 | `contrib` | Gente a la que ayudar en abierto | GitHub, Stack Exchange, Reddit | Bot de contribuciones |
 
 Los dos carriles comparten pipeline, base de datos y verticales. Lo que
@@ -35,6 +35,8 @@ uv run painradar fetch --track contrib --limit 30         # ingesta un carril en
 uv run painradar process --dry-run                        # evalúa reglas sobre lo pendiente
 uv run painradar run --once                               # un ciclo completo según MODE
 uv run painradar run                                      # scheduler continuo + callbacks Telegram
+uv run painradar report --days 7                          # embudo y métricas por vertical
+uv run painradar outcome 12 won --notes "Contrato cerrado" # registra desenlace diferido
 ```
 
 ## Credenciales
@@ -42,6 +44,8 @@ uv run painradar run                                      # scheduler continuo +
 | Variable | Dónde se saca | Carril |
 |---|---|---|
 | `FREELANCER_OAUTH_TOKEN` | https://accounts.freelancer.com/settings/develop | sales |
+| `IMAP_HOST` / `USER` / `PASSWORD` | Buzón con alertas de proyectos de Workana | sales |
+| `UPWORK_CLIENT_ID` / `_SECRET` | https://www.upwork.com/developer/keys/app | sales |
 | `GITHUB_TOKEN` | Settings → Developer settings → Tokens. Sin scopes basta | contrib |
 | `STACKEXCHANGE_KEY` | https://stackapps.com/apps/oauth/register — sube la cuota de 300 a 10.000/día | contrib |
 | `REDDIT_CLIENT_ID` / `_SECRET` | https://www.reddit.com/prefs/apps, tipo *script* | contrib |
@@ -73,6 +77,7 @@ src/painradar/
 ├── pipeline/     normalizar → deduplicar → guardar → filtrar → procesar
 ├── ai/           clasificador + redactores (ProposalWriter / ReplyWriter) con Claude Haiku
 ├── notify/       dos bots de Telegram + procesador de callbacks inline
+├── reports.py    reportes semanales por carril y analítica de Fase 0
 ├── models/       tablas SQLAlchemy + esquemas Pydantic
 ├── scheduler.py  APScheduler periódico por fuente + polling de callbacks
 ├── config.py     .env (secretos) + perfiles.yaml (criterio)
@@ -102,18 +107,20 @@ openspec list
 | `clasificacion-borradores` | Clasificación con Claude Haiku y borradores versionados por carril |
 | `notificacion-telegram` | Dos bots separados y actualización de `outcome` vía botones inline |
 | `ejecucion-continua` | Modo `discovery` vs `live` y planificador periódico por fuente |
+| `reportes-metricas` | Embudo semanal, conversión, presupuestos y rastro público por vertical |
 
 ## Estado
 
-- **Fase 1 — completa.** Ingesta funcionando en 4 fuentes, dedupe verificado,
-  esquema migrado.
+- **Fase 1 — completa.** Ingesta funcionando, dedupe verificado y esquema migrado.
 - **Fase 2 — completa.** `RuleFilter` + caché de repos de GitHub, `Classifier`,
   `ProposalWriter` y `ReplyWriter` con Claude Haiku, dos bots de Telegram con
   callbacks inline y `APScheduler` continuo.
+- **Fase 3 — completa.** `WorkanaAdapter` (IMAP solo lectura), `UpworkAdapter`
+  (GraphQL + OAuth2), reportes semanales por bot/CLI y cierre de outcomes diferidos.
 - **Fase 0 (descubrimiento) — activa** en cuanto haya un token. `MODE=discovery`
-  captura todo sin filtrar y sin gastar en IA, para decidir los verticales con
-  datos en vez de con intuición.
-- Fases 3-4: Workana (IMAP), Upwork (GraphQL), reportes semanales y deploy.
+  captura todo sin filtrar y sin gastar en IA, y `painradar report` agrupa la
+  demanda por vertical con datos reales.
+- Fase 4: Docker multi-stage, healthcheck y deploy en VPS.
 
 ## Contribuir y licencia
 
