@@ -32,6 +32,9 @@ uv run painradar sources                                  # estado de las fuente
 uv run painradar profile                                  # verticales cargados
 uv run painradar fetch --source freelancer --dry-run      # imprime, no escribe
 uv run painradar fetch --track contrib --limit 30         # ingesta un carril entero
+uv run painradar process --dry-run                        # evalúa reglas sobre lo pendiente
+uv run painradar run --once                               # un ciclo completo según MODE
+uv run painradar run                                      # scheduler continuo + callbacks Telegram
 ```
 
 ## Credenciales
@@ -67,8 +70,11 @@ uv run python scripts/record_fixtures.py --source freelancer
 ```
 src/painradar/
 ├── sources/      adapters por fuente, aislados tras un Protocol
-├── pipeline/     normalizar → deduplicar → guardar (→ filtrar → clasificar, fase 2)
+├── pipeline/     normalizar → deduplicar → guardar → filtrar → procesar
+├── ai/           clasificador + redactores (ProposalWriter / ReplyWriter) con Claude Haiku
+├── notify/       dos bots de Telegram + procesador de callbacks inline
 ├── models/       tablas SQLAlchemy + esquemas Pydantic
+├── scheduler.py  APScheduler periódico por fuente + polling de callbacks
 ├── config.py     .env (secretos) + perfiles.yaml (criterio)
 └── cli.py
 config/perfiles.yaml   ← el único archivo que hay que tocar para cambiar el criterio
@@ -92,15 +98,22 @@ openspec list
 | `fuentes-contribuciones` | Prioridad a lo no respondido y **ninguna publicación automática** |
 | `configuracion-criterio` | Criterio y secretos separados; arranque sin credenciales |
 | `cli-operacion` | Inspección y ejecución manual |
+| `filtrado-reglas` | Filtro determinista previo a la IA y caché de estrellas de GitHub |
+| `clasificacion-borradores` | Clasificación con Claude Haiku y borradores versionados por carril |
+| `notificacion-telegram` | Dos bots separados y actualización de `outcome` vía botones inline |
+| `ejecucion-continua` | Modo `discovery` vs `live` y planificador periódico por fuente |
 
 ## Estado
 
 - **Fase 1 — completa.** Ingesta funcionando en 4 fuentes, dedupe verificado,
-  esquema migrado, 26 tests verdes sin red.
+  esquema migrado.
+- **Fase 2 — completa.** `RuleFilter` + caché de repos de GitHub, `Classifier`,
+  `ProposalWriter` y `ReplyWriter` con Claude Haiku, dos bots de Telegram con
+  callbacks inline y `APScheduler` continuo.
 - **Fase 0 (descubrimiento) — activa** en cuanto haya un token. `MODE=discovery`
   captura todo sin filtrar y sin gastar en IA, para decidir los verticales con
   datos en vez de con intuición.
-- Fases 2-4: filtro, IA, Telegram, reportes y deploy.
+- Fases 3-4: Workana (IMAP), Upwork (GraphQL), reportes semanales y deploy.
 
 ## Contribuir y licencia
 

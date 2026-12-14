@@ -14,6 +14,8 @@ from painradar.db import create_all, session_scope
 from painradar.logging_setup import setup_logging
 from painradar.models.enums import Track
 from painradar.pipeline.ingest import ingest_source
+from painradar.pipeline.process import process_pending_opportunities
+from painradar.scheduler import run_forever, run_once
 from painradar.sources import ADAPTERS, build_adapter
 
 app = typer.Typer(
@@ -138,6 +140,71 @@ def show_profile() -> None:
             f"${vertical.tarifa_min_usd:.0f}/h" if vertical.tarifa_min_usd else "-",
         )
     console.print(table)
+
+
+@app.command("process")
+def process_cmd(
+    track: Annotated[str | None, typer.Option("--track", "-t", help="sales | contrib")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 50,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Evalúa reglas sin escribir ni llamar a IA/Telegram"),
+    ] = False,
+) -> None:
+    """Procesa oportunidades pendientes: reglas -> IA -> borrador -> Telegram."""
+    try:
+        wanted_track = Track(track) if track else None
+    except ValueError as exc:
+        console.print(f"[red]Track inválido:[/red] {track}")
+        raise typer.Exit(code=1) from exc
+
+    with session_scope() as session:
+        stats = asyncio.run(
+            process_pending_opportunities(
+                session,
+                track=wanted_track,
+                limit=limit,
+                dry_run=dry_run,
+            )
+        )
+
+    console.print(
+        f"[bold]Procesadas:[/bold] {stats.evaluated} evaluadas · "
+        f"{stats.passed_rules} pasaron reglas ({stats.discarded_rules} descartadas) · "
+        f"{stats.classified} clasificadas ({stats.discarded_ai} descartadas IA) · "
+        f"{stats.drafted} borradores · {stats.notified} notificadas"
+    )
+
+
+@app.command("run")
+def run_cmd(
+    once: Annotated[
+        bool, typer.Option("--once", help="Corre un solo ciclo y termina")
+    ] = False,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 50,
+) -> None:
+    """Ejecuta el ciclo completo de PainRadar (continuo o una sola pasada)."""
+    create_all()
+    if once:
+        summary = asyncio.run(run_once(limit=limit))
+        total_new = sum(r.new for r in summary.ingested if r.ok)
+        console.print(
+            f"[bold]Ciclo ({summary.mode}):[/bold] "
+            f"{len(summary.ingested)} fuentes consultadas · {total_new} oportunidades nuevas"
+        )
+        if summary.processed is not None:
+            st = summary.processed
+            console.print(
+                f"[bold]Pipeline live:[/bold] {st.passed_rules} pasaron reglas · "
+                f"{st.drafted} borradores · {st.notified} notificadas · "
+                f"{summary.callbacks_handled} callbacks"
+            )
+        return
+
+    try:
+        asyncio.run(run_forever(limit=limit))
+    except KeyboardInterrupt:
+        console.print("[yellow]Planificador detenido.[/yellow]")
 
 
 def _resolve_sources(source: str | None, track: str | None) -> list[str]:

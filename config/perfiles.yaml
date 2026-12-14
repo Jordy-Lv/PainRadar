@@ -41,6 +41,8 @@ sales:
     presupuesto_min_usd: 100
     max_propuestas_existentes: 25
     max_antiguedad_horas: 12
+    min_fit_score: 3
+    min_quality_score: 3
     paises_excluidos: []
     keywords_veto:
       [wordpress theme, logo design, data entry, entrada de datos,
@@ -57,6 +59,8 @@ contrib:
     max_respuestas_existentes: 2  # si ya hay hilo, mi respuesta se pierde
     solo_sin_responder: true
     max_esfuerzo_horas: 2.0       # lo estima el clasificador; más que esto no escala
+    min_fit_score: 3
+    min_quality_score: 3
     keywords_veto:
       [homework, tarea, do my assignment, urgent help please]
 

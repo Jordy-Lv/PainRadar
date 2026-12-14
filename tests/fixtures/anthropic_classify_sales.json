@@ -1,0 +1,16 @@
+{
+  "id": "msg_01SalesClassify",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-4-5-20251001",
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"vertical\": \"datos\", \"fit_score\": 5, \"quality_score\": 4, \"effort_hours\": 12.0, \"red_flags\": [], \"reasoning\": \"Migración clara de SQL Server a PostgreSQL con cliente verificado y presupuesto acorde.\"}"
+    }
+  ],
+  "usage": {
+    "input_tokens": 420,
+    "output_tokens": 95
+  }
+}
