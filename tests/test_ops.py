@@ -209,6 +209,54 @@ def test_scheduler_registra_backup_si_sqlite_en_archivo(
     assert "ops:backup" in job_ids
 
 
+def test_sqlite_uri_backup_reloj_atras_y_salud_sin_last_fetch(
+    session: Session, profiles: Profiles, tmp_path: Any
+) -> None:
+    uri_path = sqlite_file_path_from_url("sqlite:///file:/tmp/my%20db.sqlite?mode=rwc")
+    assert uri_path is not None
+    assert uri_path.as_posix().endswith("tmp/my db.sqlite")
+
+    db_file = tmp_path / "painradar-20990101-000000-000000.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    engine = create_engine(db_url, future=True)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+
+    # Backup en el mismo directorio y con reloj hacia atrás (retain=1) no borra
+    # ni la BD activa ni el nuevo backup.
+    res = backup_sqlite(
+        database_url=db_url,
+        output_dir=tmp_path,
+        retain=1,
+        now=NOW - timedelta(days=365),
+    )
+    assert res.path.exists()
+    assert db_file.exists()
+
+    # Salud sin last_fetch_at expira la exención de arranque tras max_allowed.
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        github_token="ghp_ok",
+        database_url="sqlite://",
+    )
+    src = Source(
+        name="github",
+        track=Track.CONTRIB,
+        enabled=True,
+        poll_interval_seconds=600,
+        last_fetch_at=None,
+        last_success_at=None,
+        created_at=NOW - timedelta(hours=2),
+        config_json={},
+    )
+    session.add(src)
+    session.flush()
+    rep = check_health(session, settings=cfg, profiles=profiles, now=NOW)
+    assert rep.healthy is False
+    gh = next(s for s in rep.sources if s.name == "github")
+    assert gh.status == "stale"
+
+
 def test_cli_health_y_backup(monkeypatch: Any, tmp_path: Any) -> None:
     db_file = tmp_path / "ops_cli.db"
     backup_dir = tmp_path / "cli_backups"

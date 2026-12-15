@@ -17,10 +17,10 @@ from typing import Annotated
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy.orm import Session
 
-from painradar.ai.client import AIError, AnthropicClient, LLMCallResult
+from painradar.ai.client import AIError, AIUsage, AnthropicClient, LLMCallResult
 from painradar.config import Profiles, Vertical, get_profiles
 from painradar.logging_setup import get_logger
-from painradar.models import Draft, Opportunity
+from painradar.models import AICall, Draft, Opportunity
 from painradar.models.enums import DraftKind, Track
 
 log = get_logger(__name__)
@@ -83,7 +83,7 @@ _CONTRIB_PITCH_RE = re.compile(
     r"\b(?:"
     r"soy\s+freelancer|i\s+am\s+a\s+freelancer|hire\s+me|contrata\s+mis\s+servicios|"
     r"escr[ií]beme\s+(?:por\s+privado|al\s+dm)|dm\s+me|send\s+me\s+a\s+dm|"
-    r"my\s+(?:hourly\s+)?rate|mi\s+tarifa|presupuesto|whatsapp|telegram\.me|t\.me/|"
+    r"my\s+(?:hourly\s+)?rate|mi\s+tarifa|whatsapp|telegram\.me|t\.me/|"
     r"fiverr\.com|upwork\.com|freelancer\.com|workana\.com|calendly\.com"
     r")\b",
     re.IGNORECASE,
@@ -136,7 +136,13 @@ class ReplyWriter:
         )
         if _CONTRIB_PITCH_RE.search(call.parsed.body):
             raise AIError(
-                "ReplyWriter generó contenido promocional prohibido en carril contrib"
+                "ReplyWriter generó contenido promocional prohibido en carril contrib",
+                usage=AIUsage(
+                    model=call.model,
+                    input_tokens=call.input_tokens,
+                    output_tokens=call.output_tokens,
+                    cost_usd=call.cost_usd,
+                ),
             )
         return call
 
@@ -156,16 +162,33 @@ async def write_draft_for_opportunity(
     previous_body = existing_drafts[-1].body if existing_drafts else None
     next_revision = (existing_drafts[-1].revision + 1) if existing_drafts else 1
 
-    if track == Track.SALES:
-        kind = DraftKind.PROPOSAL
-        call = await ProposalWriter(ai_client, profiles=prof).generate(
-            opportunity, previous_body=previous_body
-        )
-    else:
-        kind = DraftKind.REPLY
-        call = await ReplyWriter(ai_client, profiles=prof).generate(
-            opportunity, previous_body=previous_body
-        )
+    try:
+        if track == Track.SALES:
+            kind = DraftKind.PROPOSAL
+            call = await ProposalWriter(ai_client, profiles=prof).generate(
+                opportunity, previous_body=previous_body
+            )
+        else:
+            kind = DraftKind.REPLY
+            call = await ReplyWriter(ai_client, profiles=prof).generate(
+                opportunity, previous_body=previous_body
+            )
+    except AIError as exc:
+        if exc.usage is not None:
+            session.add(
+                AICall(
+                    opportunity_id=opportunity.id,
+                    track=str(opportunity.track),
+                    operation="draft",
+                    model=exc.usage.model,
+                    input_tokens=exc.usage.input_tokens,
+                    output_tokens=exc.usage.output_tokens,
+                    cost_usd=exc.usage.cost_usd,
+                    succeeded=False,
+                )
+            )
+            session.commit()
+        raise
 
     draft = Draft(
         opportunity_id=opportunity.id,

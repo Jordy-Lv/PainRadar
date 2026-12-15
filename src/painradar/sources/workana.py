@@ -49,7 +49,7 @@ MAX_EMAIL_BODY_CHARS = 150_000
 
 _ANCHOR_JOB_RE = re.compile(
     r'<a\b[^<>]{0,400}?href=["\']https?://(?:www\.)?workana\.com/(?:[a-z]{2}/)?job/'
-    r'([a-zA-Z0-9_-]+)(?:\?[^"\']*)?["\'][^<>]{0,400}?>(.*?)</a>',
+    r'([a-zA-Z0-9_-]+)(?:\?[^"\']*)?["\'][^<>]{0,400}?>((?:(?!<a\b).){0,1500}?)</a>',
     re.IGNORECASE | re.DOTALL,
 )
 _PLAIN_JOB_RE = re.compile(
@@ -260,7 +260,9 @@ class WorkanaAdapter:
                 if slug in items:
                     continue
                 prev_end = plain_matches[idx - 1].end() if idx > 0 else 0
-                start_ctx = max(prev_end, match.start() - 250)
+                # En digests, los metadatos de cada proyecto van tras su propia URL;
+                # retroceder antes de la URL arrastraría presupuesto/skills del proyecto previo.
+                start_ctx = match.end() if is_digest else max(prev_end, match.start() - 250)
                 end_ctx = (
                     plain_matches[idx + 1].start()
                     if idx + 1 < len(plain_matches)

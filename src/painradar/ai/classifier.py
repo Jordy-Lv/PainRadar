@@ -12,10 +12,10 @@ from datetime import UTC, datetime
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from painradar.ai.client import AIError, AnthropicClient, LLMCallResult
+from painradar.ai.client import AIError, AIUsage, AnthropicClient, LLMCallResult
 from painradar.config import Profiles, get_profiles
 from painradar.logging_setup import get_logger
-from painradar.models import Assessment, Opportunity, Outcome
+from painradar.models import AICall, Assessment, Opportunity, Outcome
 from painradar.models.enums import OutcomeStatus, Track
 
 log = get_logger(__name__)
@@ -61,7 +61,13 @@ class Classifier:
             # esquema recuperable (se reintenta en el siguiente ciclo), no un aprobado.
             raise AIError(
                 "Respuesta de IA no cumple el esquema ClassificationOutput: "
-                "falta `effort_hours` en el carril contrib"
+                "falta `effort_hours` en el carril contrib",
+                usage=AIUsage(
+                    model=call.model,
+                    input_tokens=call.input_tokens,
+                    output_tokens=call.output_tokens,
+                    cost_usd=call.cost_usd,
+                ),
             )
         return call
 
@@ -116,7 +122,24 @@ class Classifier:
     ) -> tuple[Assessment, bool]:
         """Clasifica, persiste en `assessment` y descarta en `outcome` si no da la talla."""
         ref_now = now or datetime.now(tz=UTC)
-        call = await self.classify(opportunity)
+        try:
+            call = await self.classify(opportunity)
+        except AIError as exc:
+            if exc.usage is not None:
+                session.add(
+                    AICall(
+                        opportunity_id=opportunity.id,
+                        track=str(opportunity.track),
+                        operation="classify",
+                        model=exc.usage.model,
+                        input_tokens=exc.usage.input_tokens,
+                        output_tokens=exc.usage.output_tokens,
+                        cost_usd=exc.usage.cost_usd,
+                        succeeded=False,
+                    )
+                )
+                session.commit()
+            raise
         out = call.parsed
 
         valid_ids = {v.id for v in self.profiles.verticales}
@@ -144,8 +167,12 @@ class Classifier:
         assessment.model = call.model
         assessment.cost_usd = call.cost_usd
 
+        session.refresh(opportunity, ["outcome"])
         passed, reject_reason = self.passes_thresholds(opportunity, out)
-        if not passed:
+        if not passed and (
+            opportunity.outcome is None
+            or opportunity.outcome.status == OutcomeStatus.NEW
+        ):
             if opportunity.outcome is None:
                 opportunity.outcome = Outcome(
                     status=OutcomeStatus.DISCARDED,

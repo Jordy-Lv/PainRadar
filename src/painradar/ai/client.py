@@ -36,8 +36,20 @@ MODEL_PRICING_PER_MTOK: dict[str, tuple[float, float]] = {
 DEFAULT_PRICING_PER_MTOK: tuple[float, float] = (1.00, 5.00)
 
 
+@dataclass(frozen=True)
+class AIUsage:
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+
+
 class AIError(RuntimeError):
     """Fallo recuperable al invocar o validar la respuesta del modelo."""
+
+    def __init__(self, message: str, *, usage: AIUsage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage
 
 
 class AINotConfigured(AIError):
@@ -114,26 +126,28 @@ class AnthropicClient:
             "messages": [{"role": "user", "content": user}],
         }
         data = await self._post_messages(payload)
+        usage_info = _extract_usage(data, default_model=self.settings.anthropic_model)
 
-        raw_text = _extract_text_blocks(data)
-        json_obj = _extract_json_object(raw_text)
         try:
+            raw_text = _extract_text_blocks(data)
+            json_obj = _extract_json_object(raw_text)
             parsed = schema.model_validate(json_obj)
         except ValidationError as exc:
-            raise AIError(f"Respuesta de IA no cumple el esquema {schema.__name__}: {exc}") from exc
-
-        model_name = str(data.get("model") or self.settings.anthropic_model)
-        usage = data.get("usage") or {}
-        in_tok = int(usage.get("input_tokens") or 0)
-        out_tok = int(usage.get("output_tokens") or 0)
-        cost = estimate_cost_usd(model_name, in_tok, out_tok)
+            raise AIError(
+                f"Respuesta de IA no cumple el esquema {schema.__name__}: {exc}",
+                usage=usage_info,
+            ) from exc
+        except AIError as exc:
+            if exc.usage is None:
+                raise AIError(str(exc), usage=usage_info) from exc
+            raise
 
         return LLMCallResult(
             parsed=parsed,
-            model=model_name,
-            cost_usd=cost,
-            input_tokens=in_tok,
-            output_tokens=out_tok,
+            model=usage_info.model,
+            cost_usd=usage_info.cost_usd,
+            input_tokens=usage_info.input_tokens,
+            output_tokens=usage_info.output_tokens,
         )
 
     async def _post_messages(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -170,6 +184,27 @@ class AnthropicClient:
             return _parse_envelope(response)
 
         raise AIError(f"Anthropic agotó {self.max_retries} intentos") from last_error
+
+
+def _extract_usage(data: dict[str, Any], *, default_model: str) -> AIUsage:
+    model_name = str(data.get("model") or default_model)
+    raw_usage = data.get("usage")
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
+    try:
+        in_tok = int(usage.get("input_tokens") or 0)
+    except (TypeError, ValueError):
+        in_tok = 0
+    try:
+        out_tok = int(usage.get("output_tokens") or 0)
+    except (TypeError, ValueError):
+        out_tok = 0
+    cost = estimate_cost_usd(model_name, in_tok, out_tok)
+    return AIUsage(
+        model=model_name,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cost_usd=cost,
+    )
 
 
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:

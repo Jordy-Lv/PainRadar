@@ -52,7 +52,8 @@ class GithubRepoCache:
         self._client = client
         self._owns_client = client is None
         self._ttl = timedelta(seconds=ttl_seconds)
-        self._cache: dict[str, tuple[int, datetime]] = {}
+        self._failure_ttl = min(self._ttl, timedelta(minutes=5))
+        self._cache: dict[str, tuple[int | None, datetime]] = {}
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -78,6 +79,13 @@ class GithubRepoCache:
             await self._client.aclose()
             self._client = None
 
+    def _store_cache(
+        self, key: str, value: int | None, expires_at: datetime, ref_now: datetime
+    ) -> None:
+        self._cache[key] = (value, expires_at)
+        if len(self._cache) > 2000:
+            self._cache = {k: v for k, v in self._cache.items() if ref_now < v[1]}
+
     async def get_stars(self, repo: str, *, now: datetime | None = None) -> int | None:
         """Devuelve las estrellas del repo o `None` si la consulta falla."""
         ref_now = now or datetime.now(tz=UTC)
@@ -87,10 +95,12 @@ class GithubRepoCache:
             return cached[0]
 
         client = await self._get_client()
+        fail_until = ref_now + self._failure_ttl
         try:
             response = await client.get(f"/repos/{repo.strip()}")
         except httpx.HTTPError as exc:
             log.warning("github.repo_cache_error", repo=repo, error=str(exc))
+            self._store_cache(key, None, fail_until, ref_now)
             return None
 
         if response.status_code != 200:
@@ -99,23 +109,25 @@ class GithubRepoCache:
                 repo=repo,
                 status=response.status_code,
             )
+            self._store_cache(key, None, fail_until, ref_now)
             return None
 
         try:
             data = response.json()
         except ValueError:
             log.warning("github.repo_cache_json_invalido", repo=repo)
+            self._store_cache(key, None, fail_until, ref_now)
             return None
         if not isinstance(data, dict):
             log.warning("github.repo_cache_json_inesperado", repo=repo)
+            self._store_cache(key, None, fail_until, ref_now)
             return None
         raw_stars = data.get("stargazers_count")
         if not isinstance(raw_stars, int):
+            self._store_cache(key, None, fail_until, ref_now)
             return None
 
-        self._cache[key] = (raw_stars, ref_now + self._ttl)
-        if len(self._cache) > 2000:
-            self._cache = {k: v for k, v in self._cache.items() if ref_now < v[1]}
+        self._store_cache(key, raw_stars, ref_now + self._ttl, ref_now)
         return raw_stars
 
 

@@ -363,3 +363,63 @@ def test_cli_report_y_outcome(monkeypatch: Any, tmp_path: Any) -> None:
         db_mod._SessionFactory = None
         cfg_mod.get_settings.cache_clear()
         structlog.reset_defaults()
+
+
+def test_reporte_excluye_divisas_sin_tasa_y_preserva_milestone_replied(
+    session: Session, profiles: Profiles
+) -> None:
+    s_up = Source(
+        name="upwork",
+        track=Track.SALES,
+        enabled=True,
+        poll_interval_seconds=180,
+        config_json={},
+    )
+    session.add(s_up)
+    session.flush()
+    opp_usd = _seed_opp(
+        session,
+        s_up,
+        ext_id="usd-1",
+        title="Proyecto USD",
+        status=OutcomeStatus.NOTIFIED,
+        vertical="datos",
+        budget_min=1000.0,
+        budget_max=1000.0,
+    )
+    opp_usd.currency = "USD"
+    opp_xyz = _seed_opp(
+        session,
+        s_up,
+        ext_id="xyz-1",
+        title="Proyecto XYZ",
+        status=OutcomeStatus.NOTIFIED,
+        vertical="datos",
+        budget_min=50000.0,
+        budget_max=50000.0,
+    )
+    opp_xyz.currency = "XYZ"
+    session.flush()
+    opp_rep = _seed_opp(
+        session,
+        s_up,
+        ext_id="rep-1",
+        title="Proyecto con respuesta",
+        status=OutcomeStatus.APPLIED,
+        vertical="datos",
+    )
+    opp_rep.budget_min = None
+    opp_rep.budget_max = None
+    session.flush()
+    update_opportunity_outcome(session, opp_rep.id, OutcomeStatus.REPLIED, now=NOW)
+    update_opportunity_outcome(
+        session, opp_rep.id, OutcomeStatus.LOST, notes="Eligió otro", now=NOW
+    )
+    update_opportunity_outcome(
+        session, opp_rep.id, OutcomeStatus.LOST, notes="Nota editada", now=NOW
+    )
+
+    rep = build_sales_report(session, days=7, profiles=profiles, now=NOW)
+    by_v = {v.vertical: v for v in rep.by_vertical}
+    assert by_v["datos"].avg_fixed_budget == 1000.0
+    assert rep.client_replies == 1

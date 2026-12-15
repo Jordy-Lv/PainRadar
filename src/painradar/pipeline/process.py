@@ -25,7 +25,7 @@ from painradar.ai.client import AIError, AINotConfigured, AnthropicClient
 from painradar.ai.writers import write_draft_for_opportunity
 from painradar.config import Profiles, Settings, get_profiles, get_settings
 from painradar.logging_setup import get_logger
-from painradar.models import Opportunity, Outcome
+from painradar.models import Assessment, Opportunity, Outcome
 from painradar.models.enums import OutcomeStatus, Track
 from painradar.notify.telegram import (
     TelegramError,
@@ -59,11 +59,14 @@ def select_pending_opportunities(
     *,
     track: Track | None = None,
     limit: int = 50,
+    ai_available: bool = True,
 ) -> list[Opportunity]:
     """Oportunidades aún en estado `new` (o sin fila `outcome` por legado).
 
     Si `track` es `None`, reparte el cupo entre ambos carriles para evitar que
     un carril bloqueado (p. ej. `sales` sin bot) deje al otro sin procesar.
+    Cuando `ai_available=False`, excluye filas bloqueadas esperando IA para que
+    no consuman el cupo de oportunidades listas para reglas o notificación.
     """
     base = (
         select(Opportunity)
@@ -76,6 +79,14 @@ def select_pending_opportunities(
         .where(or_(Outcome.id.is_(None), Outcome.status == OutcomeStatus.NEW))
         .order_by(Opportunity.published_at.desc(), Opportunity.id.desc())
     )
+    if not ai_available:
+        base = base.outerjoin(Assessment, Assessment.opportunity_id == Opportunity.id).where(
+            or_(
+                Assessment.id.is_(None),
+                Assessment.passed_rules.is_(False),
+                Opportunity.drafts.any(),
+            )
+        )
     if track is not None:
         return list(
             session.execute(base.where(Opportunity.track == track).limit(limit))
@@ -132,7 +143,12 @@ async def process_pending_opportunities(
     stats = ProcessStats()
 
     try:
-        pending = select_pending_opportunities(session, track=track, limit=limit)
+        pending = select_pending_opportunities(
+            session,
+            track=track,
+            limit=limit,
+            ai_available=ai.is_configured(),
+        )
         for opp in pending:
             if not dry_run:
                 session.refresh(opp, ["outcome"])
@@ -269,6 +285,9 @@ async def _process_single(
         if not passed_ai:
             stats.discarded_ai += 1
             return
+        session.refresh(opportunity, ["outcome"])
+        if opportunity.outcome is not None and opportunity.outcome.status != OutcomeStatus.NEW:
+            return
     else:
         # Ya clasificada en una corrida previa: verificamos que siga cumpliendo umbrales.
         cached_out = ClassificationOutput(
@@ -305,6 +324,9 @@ async def _process_single(
                 opportunity_id=opportunity.id,
                 error=str(exc),
             )
+            return
+        session.refresh(opportunity, ["outcome"])
+        if opportunity.outcome is not None and opportunity.outcome.status != OutcomeStatus.NEW:
             return
     else:
         draft = sorted(opportunity.drafts, key=lambda d: d.revision)[-1]

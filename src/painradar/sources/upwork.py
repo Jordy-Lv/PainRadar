@@ -94,8 +94,42 @@ class UpworkAdapter(HttpSourceAdapter):
         self.settings = settings or get_settings()
         self.profiles = profiles or get_profiles()
         self._token: str | None = self.settings.upwork_access_token or None
+        self._refresh_token: str | None = self.settings.upwork_refresh_token or None
         self._token_expires_at: datetime | None = None
         super().__init__(client=client)
+
+    def load_oauth_state(self, state: Any) -> None:
+        """Restaura tokens OAuth2 rotados desde almacenamiento persistente."""
+        if not isinstance(state, dict):
+            return
+        cfg_rt = self.settings.upwork_refresh_token or ""
+        if state.get("configured_refresh_token", "") == cfg_rt and state.get("refresh_token"):
+            self._refresh_token = str(state["refresh_token"])
+        cfg_at = self.settings.upwork_access_token or ""
+        if state.get("configured_access_token", "") == cfg_at and state.get("access_token"):
+            raw_exp = state.get("expires_at")
+            if isinstance(raw_exp, str) and raw_exp:
+                try:
+                    exp = datetime.fromisoformat(raw_exp)
+                    if exp.tzinfo is None:
+                        exp = exp.replace(tzinfo=UTC)
+                    if datetime.now(tz=UTC) < exp:
+                        self._token = str(state["access_token"])
+                        self._token_expires_at = exp
+                except ValueError:
+                    pass
+
+    def export_oauth_state(self) -> dict[str, Any]:
+        """Serializa el estado OAuth2 actual para persistirlo entre ejecuciones."""
+        return {
+            "configured_refresh_token": self.settings.upwork_refresh_token or "",
+            "configured_access_token": self.settings.upwork_access_token or "",
+            "refresh_token": self._refresh_token,
+            "access_token": self._token,
+            "expires_at": (
+                self._token_expires_at.isoformat() if self._token_expires_at else None
+            ),
+        }
 
     def is_configured(self) -> bool:
         return bool(
@@ -196,8 +230,17 @@ class UpworkAdapter(HttpSourceAdapter):
             )
             or []
         )
+        failed_edge_indices = _extract_failed_edge_indices(payload.get("errors"))
+        if failed_edge_indices:
+            log.warning(
+                "upwork.partial_graphql_errors",
+                source=self.name,
+                failed_edges=sorted(failed_edge_indices),
+            )
         collected: list[NormalizedOpportunity] = []
-        for edge in edges:
+        for idx, edge in enumerate(edges):
+            if idx in failed_edge_indices:
+                continue
             node = edge.get("node") if isinstance(edge, dict) else None
             if not isinstance(node, dict):
                 continue
@@ -382,6 +425,26 @@ def _parse_iso(value: Any) -> datetime:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return datetime.now(tz=UTC)
+
+
+def _extract_failed_edge_indices(errors: Any) -> set[int]:
+    """Identifica índices de `edges` afectados por errores parciales de GraphQL."""
+    failed: set[int] = set()
+    if not isinstance(errors, list):
+        return failed
+    for err in errors:
+        if not isinstance(err, dict):
+            continue
+        path = err.get("path")
+        if (
+            isinstance(path, list)
+            and len(path) >= 3
+            and path[0] == "marketplaceJobPostingsSearch"
+            and path[1] == "edges"
+            and isinstance(path[2], int)
+        ):
+            failed.add(path[2])
+    return failed
 
 
 def _as_float(value: Any) -> float | None:

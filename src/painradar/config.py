@@ -120,13 +120,18 @@ class SalesFilters(BaseModel):
 
     def to_usd(self, amount: float, currency: str | None) -> float:
         """Convierte un importe a USD usando `tasas_usd` (o nominal si no está)."""
+        converted = self.to_usd_strict(amount, currency)
+        return amount if converted is None else converted
+
+    def to_usd_strict(self, amount: float, currency: str | None) -> float | None:
+        """Convierte a USD o devuelve `None` si la divisa no tiene tasa configurada."""
         if not currency:
             return amount
         code = currency.strip().upper()
         for k, rate in self.tasas_usd.items():
             if k.strip().upper() == code and rate > 0:
                 return amount * rate
-        return amount
+        return None
 
 
 class ContribFilters(BaseModel):

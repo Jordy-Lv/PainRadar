@@ -102,6 +102,9 @@ class Opportunity(Base, TimestampMixin):
     outcome: Mapped[Outcome | None] = relationship(
         back_populates="opportunity", uselist=False, cascade="all, delete-orphan"
     )
+    ai_calls: Mapped[list[AICall]] = relationship(
+        back_populates="opportunity", cascade="all, delete-orphan"
+    )
 
 
 class Assessment(Base, TimestampMixin):
@@ -164,3 +167,23 @@ class Outcome(Base):
     notes: Mapped[str | None] = mapped_column(Text)
 
     opportunity: Mapped[Opportunity] = relationship(back_populates="outcome")
+
+
+class AICall(Base, TimestampMixin):
+    """Registro de llamadas pagadas a la IA, incluidas las rechazadas por validación."""
+
+    __tablename__ = "ai_call"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    opportunity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("opportunity.id"), nullable=True
+    )
+    track: Mapped[str | None] = mapped_column(String(20))
+    operation: Mapped[str] = mapped_column(String(40), nullable=False)
+    model: Mapped[str] = mapped_column(String(60), nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    succeeded: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    opportunity: Mapped[Opportunity | None] = relationship(back_populates="ai_calls")

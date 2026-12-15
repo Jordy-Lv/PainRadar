@@ -155,11 +155,12 @@ def build_sales_report(
 
         ref_budget = _reference_budget(opp)
         if ref_budget is not None:
-            budget_usd = prof.sales.filtros.to_usd(ref_budget, opp.currency)
-            if opp.is_hourly:
-                vert_hourly.setdefault(vertical, []).append(budget_usd)
-            else:
-                vert_fixed.setdefault(vertical, []).append(budget_usd)
+            budget_usd = prof.sales.filtros.to_usd_strict(ref_budget, opp.currency)
+            if budget_usd is not None:
+                if opp.is_hourly:
+                    vert_hourly.setdefault(vertical, []).append(budget_usd)
+                else:
+                    vert_fixed.setdefault(vertical, []).append(budget_usd)
 
     ordered_verts = _ordered_vertical_keys(prof, vert_captured)
     by_vertical = [
@@ -369,13 +370,21 @@ def update_opportunity_outcome(
         session.add(outcome)
     else:
         prev_status = OutcomeStatus(outcome.status)
+        had_reply_milestone = "[replied]" in (outcome.notes or "")
         if (
             prev_status == OutcomeStatus.REPLIED
             and status == OutcomeStatus.LOST
-            and "[replied]" not in (outcome.notes or "")
+            and not had_reply_milestone
         ):
             base_notes = (notes if notes is not None else outcome.notes) or ""
             notes = f"[replied] {base_notes}".strip()
+        elif (
+            had_reply_milestone
+            and status != OutcomeStatus.NEW
+            and notes is not None
+            and "[replied]" not in notes
+        ):
+            notes = f"[replied] {notes}".strip()
         outcome.status = status
         if outcome.acted_at is None:
             outcome.acted_at = ref_now
@@ -405,6 +414,7 @@ def _fetch_window_opportunities(
             selectinload(Opportunity.assessment),
             selectinload(Opportunity.drafts),
             selectinload(Opportunity.outcome),
+            selectinload(Opportunity.ai_calls),
         )
         .where(Opportunity.track == track, Opportunity.fetched_at >= since)
         .order_by(Opportunity.fetched_at.desc())
@@ -428,6 +438,9 @@ def _opportunity_ai_cost(opp: Opportunity) -> float:
     for draft in opp.drafts:
         if draft.cost_usd is not None:
             total += draft.cost_usd
+    for call in opp.ai_calls:
+        if not call.succeeded:
+            total += call.cost_usd
     return total
 
 

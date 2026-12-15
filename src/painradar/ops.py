@@ -13,6 +13,8 @@ import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import make_url
@@ -28,6 +30,7 @@ log = get_logger(__name__)
 
 REQUIRED_TABLES = ("source", "opportunity", "assessment", "draft", "outcome")
 _BACKUP_LOCK = threading.Lock()
+_STARTUP_ANCHORS: dict[tuple[int, str], datetime] = {}
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,11 @@ def sqlite_file_path_from_url(database_url: str) -> Path | None:
     db = (parsed.database or "").strip()
     if not db or db == ":memory:":
         return None
+    if db.startswith("file:"):
+        uri_parsed = urlparse(db)
+        if uri_parsed.path in ("", ":memory:") or "mode=memory" in (uri_parsed.query or ""):
+            return None
+        return Path(url2pathname(unquote(uri_parsed.path)))
     return Path(db)
 
 
@@ -157,11 +165,20 @@ def check_health(
         )
         max_allowed = float(poll_s) * max(1.0, factor)
 
+        bind_id = id(session.get_bind())
+        if row is not None:
+            _STARTUP_ANCHORS.pop((bind_id, name), None)
+
         if row is None or row.last_success_at is None:
-            # Medimos la gracia desde `created_at` (no `last_fetch_at`, que se reinicia
-            # en cada fallo repetido) para detectar fuentes que fallan desde el día 1.
-            if row is not None and row.last_fetch_at is not None:
-                anchor = row.created_at if row.created_at is not None else row.last_fetch_at
+            # Medimos la gracia desde `created_at` (o primer avistamiento en arranque)
+            # para expirar la exención incluso si `last_fetch_at` aún no existe.
+            anchor: datetime | None = None
+            if row is not None:
+                anchor = row.created_at or row.last_fetch_at
+            else:
+                anchor = _STARTUP_ANCHORS.setdefault((bind_id, name), ref_now)
+
+            if anchor is not None:
                 no_success_age = (ref_now - _as_utc(anchor)).total_seconds()
                 if no_success_age > max_allowed:
                     stale_names.append(name)
@@ -250,9 +267,14 @@ def backup_sqlite(
     keep = max(1, retain if retain is not None else cfg.backup_retain_count)
 
     with _BACKUP_LOCK:
+        resolved_src = src_path.resolve()
         ref_now = now or datetime.now(tz=UTC)
         stamp = ref_now.strftime("%Y%m%d-%H%M%S-%f")
         final_path = dest_dir / f"painradar-{stamp}.db"
+        if final_path.resolve() == resolved_src:
+            raise ValueError(
+                "El destino del respaldo no puede coincidir con la base de datos activa"
+            )
         tmp_path = dest_dir / f".painradar-{stamp}.db.tmp"
 
         src_conn: sqlite3.Connection | None = None
@@ -279,13 +301,18 @@ def backup_sqlite(
             tmp_path.unlink(missing_ok=True)
             raise
 
-        backups = sorted(
-            dest_dir.glob("painradar-*.db"),
+        resolved_final = final_path.resolve()
+        other_backups = sorted(
+            (
+                p
+                for p in dest_dir.glob("painradar-*.db")
+                if p.resolve() != resolved_src and p.resolve() != resolved_final
+            ),
             key=lambda p: p.name,
             reverse=True,
         )
         pruned = 0
-        for old_file in backups[keep:]:
+        for old_file in other_backups[max(0, keep - 1) :]:
             old_file.unlink(missing_ok=True)
             pruned += 1
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 import respx
 from sqlalchemy.orm import Session
 
@@ -208,3 +209,159 @@ async def test_upwork_rechaza_errors_con_search_null(profiles: Profiles) -> None
     with pytest.raises(SourceError, match="GraphQL errors"):
         await adapter.fetch(limit=5)
     await adapter.aclose()
+
+
+async def test_workana_anclas_sin_cierre_y_digest_texto_aislado(
+    profiles: Profiles,
+) -> None:
+    import time
+
+    from painradar.sources.workana import WorkanaAdapter
+
+    cfg = Settings(_env_file=None, database_url="sqlite://")  # type: ignore[call-arg]
+    adapter = WorkanaAdapter(settings=cfg)
+
+    unclosed = '<a href="https://www.workana.com/job/fake-slug">Sin cerrar ' * 1800
+    assert len(unclosed) > 100_000
+    t0 = time.monotonic()
+    parsed_html = adapter.parse_email_bytes(
+        (
+            "From: alertas@workana.com\r\n"
+            "Subject: Alerta Workana\r\n"
+            "Content-Type: text/html; charset=utf-8\r\n\r\n"
+            + unclosed
+        ).encode("utf-8")
+    )
+    assert time.monotonic() - t0 < 1.0
+    assert parsed_html == []
+
+    plain_digest = (
+        b"From: alertas@workana.com\r\n"
+        b"Subject: Workana - Nuevos proyectos\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Proyecto Uno\r\n"
+        b"https://www.workana.com/job/proyecto-uno\r\n"
+        b"Presupuesto: USD 500 - 1000\r\n\r\n"
+        b"Proyecto Dos\r\n"
+        b"https://www.workana.com/job/proyecto-dos\r\n"
+        b"Presupuesto: USD 30 - 45 / hora\r\n"
+    )
+    items = adapter.parse_email_bytes(plain_digest)
+    assert len(items) == 2
+    by_id = {i.external_id: i for i in items}
+    assert by_id["proyecto-uno"].is_hourly is False
+    assert by_id["proyecto-uno"].budget_min == 500.0
+    assert by_id["proyecto-dos"].is_hourly is True
+    assert by_id["proyecto-dos"].budget_min == 30.0
+    assert by_id["proyecto-dos"].budget_max == 45.0
+
+
+@respx.mock
+async def test_upwork_errores_parciales_y_rotacion_refresh_token(
+    session: Session, profiles: Profiles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from painradar.pipeline.ingest import ingest_source
+    from painradar.sources.upwork import GRAPHQL_PATH, TOKEN_URL, UpworkAdapter
+
+    monkeypatch.delenv("UPWORK_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("UPWORK_REFRESH_TOKEN", raising=False)
+
+    token_route = respx.post(TOKEN_URL).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "access_token": "acc-1",
+                    "refresh_token": "rt-rotated-2",
+                    "expires_in": 3600,
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "access_token": "acc-2",
+                    "refresh_token": "rt-rotated-3",
+                    "expires_in": 3600,
+                },
+            ),
+        ]
+    )
+    gql_route = respx.post(f"https://api.upwork.com{GRAPHQL_PATH}").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "marketplaceJobPostingsSearch": {
+                            "edges": [
+                                {
+                                    "node": {
+                                        "id": "job-bad",
+                                        "ciphertext": "~jobbad",
+                                        "title": "Job sin amount",
+                                        "description": "Falló amount en GraphQL",
+                                        "createdDateTime": "2026-08-21T18:00:00Z",
+                                        "amount": None,
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "id": "job-ok",
+                                        "ciphertext": "~jobok",
+                                        "title": "Job válido",
+                                        "description": "ETL Python",
+                                        "createdDateTime": "2026-08-21T18:05:00Z",
+                                        "amount": {"rawValue": "900", "currency": "USD"},
+                                    }
+                                },
+                            ]
+                        }
+                    },
+                    "errors": [
+                        {
+                            "message": "amount failed",
+                            "path": ["marketplaceJobPostingsSearch", "edges", 0, "node", "amount"],
+                        }
+                    ],
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "data": {"marketplaceJobPostingsSearch": {"edges": []}},
+                },
+            ),
+        ]
+    )
+
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        upwork_client_id="cid",
+        upwork_client_secret="csec",
+        upwork_refresh_token="rt-initial-1",
+        database_url="sqlite://",
+    )
+    a1 = UpworkAdapter(settings=cfg, profiles=profiles)
+    res1 = await ingest_source(session, a1, limit=10)
+    await a1.aclose()
+    assert res1.ok is True
+    assert res1.new == 1
+    assert res1.items[0].external_id == "job-ok"
+
+    from sqlalchemy import select
+
+    from painradar.models import Source
+
+    src_row = session.execute(select(Source).where(Source.name == "upwork")).scalar_one()
+    oauth = dict(src_row.config_json["oauth"])
+    oauth["expires_at"] = "2020-01-01T00:00:00+00:00"
+    src_row.config_json = {**src_row.config_json, "oauth": oauth}
+    session.flush()
+
+    a2 = UpworkAdapter(settings=cfg, profiles=profiles)
+    res2 = await ingest_source(session, a2, limit=10)
+    await a2.aclose()
+    assert res2.ok is True
+    assert token_route.call_count == 2
+    assert gql_route.call_count == 2
+    assert "refresh_token=rt-rotated-2" in token_route.calls[1].request.content.decode("utf-8")

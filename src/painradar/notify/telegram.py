@@ -197,6 +197,7 @@ class TelegramNotifier:
             },
         )
 
+        session.refresh(opportunity, ["outcome"])
         if opportunity.outcome is None:
             opportunity.outcome = Outcome(
                 status=OutcomeStatus.NOTIFIED,
@@ -720,6 +721,8 @@ def _find_opportunity(
     try:
         opp_id = int(opp_id_raw)
     except ValueError:
+        return None
+    if opp_id < -(1 << 63) or opp_id > (1 << 63) - 1:
         return None
     stmt = select(Opportunity).where(Opportunity.id == opp_id)
     if track is not None:

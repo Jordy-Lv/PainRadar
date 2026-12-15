@@ -276,3 +276,70 @@ async def test_reply_writer_rechaza_pitch_comercial_y_espacios(
     with pytest.raises(AIError):
         await write_draft_for_opportunity(session, opp_contrib, ai, profiles=profiles)
     await ai.aclose()
+
+
+@respx.mock
+async def test_reply_writer_permite_presupuesto_tecnico_y_registra_coste_rechazado(
+    session: Session, profiles: Profiles
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from painradar.ai import AIError
+    from painradar.models import AICall
+    from painradar.reports import build_contrib_report
+
+    tech_payload = {
+        "model": "claude-haiku-4-5-20251001",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    '{"body": "Define un presupuesto de memoria y procesa los datos por '
+                    'lotes para evitar agotar la RAM.", "angle": "memoria", "suggested_rate": null}'
+                ),
+            }
+        ],
+        "usage": {"input_tokens": 1000, "output_tokens": 500},
+    }
+    pitch_payload = {
+        "model": "claude-haiku-4-5-20251001",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    '{"body": "Soy freelancer experto y te ayudo por privado.", '
+                    '"angle": "pitch", "suggested_rate": null}'
+                ),
+            }
+        ],
+        "usage": {"input_tokens": 2000, "output_tokens": 1000},
+    }
+    respx.post(MESSAGES_URL).mock(
+        side_effect=[
+            httpx.Response(200, json=pitch_payload),
+            httpx.Response(200, json=tech_payload),
+        ]
+    )
+
+    opp_contrib = _seed_opportunity(session, track=Track.CONTRIB)
+    ai = AnthropicClient(settings=_ai_settings())
+
+    with pytest.raises(AIError, match="promocional"):
+        await write_draft_for_opportunity(session, opp_contrib, ai, profiles=profiles)
+    assert len(opp_contrib.drafts) == 0
+
+    failed_calls = list(session.execute(select(AICall)).scalars().all())
+    assert len(failed_calls) == 1
+    assert failed_calls[0].succeeded is False
+    assert failed_calls[0].cost_usd > 0
+
+    draft = await write_draft_for_opportunity(session, opp_contrib, ai, profiles=profiles)
+    await ai.aclose()
+    assert "presupuesto de memoria" in draft.body
+
+    rep = build_contrib_report(
+        session, days=7, profiles=profiles, now=opp_contrib.fetched_at + timedelta(hours=1)
+    )
+    assert rep.ai_cost_usd == pytest.approx(failed_calls[0].cost_usd + (draft.cost_usd or 0.0))

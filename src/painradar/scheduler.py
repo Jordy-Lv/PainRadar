@@ -135,19 +135,30 @@ async def poll_telegram_callbacks_job(
     session_scope_fn: SessionScopeFn = session_scope,
     ai_client: AnthropicClient | None = None,
     profiles: Profiles | None = None,
+    track_locks: dict[Track, asyncio.Lock] | None = None,
 ) -> int:
     """Sondea actualizaciones pendientes de los dos bots sin tumbar el proceso."""
     total = 0
     for track in (Track.SALES, Track.CONTRIB):
         if not notifier.is_configured(track):
             continue
+        lock = track_locks.get(track) if track_locks else None
         try:
-            total += await notifier.poll_updates_once(
-                session_scope_fn,
-                track,
-                ai_client=ai_client,
-                profiles=profiles,
-            )
+            if lock is not None:
+                async with lock:
+                    total += await notifier.poll_updates_once(
+                        session_scope_fn,
+                        track,
+                        ai_client=ai_client,
+                        profiles=profiles,
+                    )
+            else:
+                total += await notifier.poll_updates_once(
+                    session_scope_fn,
+                    track,
+                    ai_client=ai_client,
+                    profiles=profiles,
+                )
         except TelegramError as exc:
             log.warning("scheduler.telegram_poll_error", track=str(track), error=str(exc))
     return total
@@ -336,6 +347,7 @@ def build_scheduler(
                     "session_scope_fn": session_scope_fn,
                     "ai_client": ai_client,
                     "profiles": profiles,
+                    "track_locks": locks,
                 },
                 max_instances=1,
                 coalesce=True,

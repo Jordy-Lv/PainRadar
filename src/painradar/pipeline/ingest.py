@@ -106,6 +106,21 @@ async def ingest_source(
 ) -> IngestResult:
     """Un ciclo completo de una fuente. Nunca lanza: devuelve el error dentro."""
     result = IngestResult(source=adapter.name)
+    source: Source | None = None
+
+    if not dry_run and hasattr(adapter, "load_oauth_state") and adapter.is_configured():
+        try:
+            source = get_or_create_source(session, adapter)
+            cfg_json = source.config_json if isinstance(source.config_json, dict) else {}
+            adapter.load_oauth_state(cfg_json.get("oauth"))
+        except Exception as db_exc:
+            session.rollback()
+            source = None
+            log.warning(
+                "ingesta.carga_oauth_error",
+                source=adapter.name,
+                error=str(db_exc),
+            )
 
     try:
         items = await adapter.fetch(limit=limit)
@@ -117,8 +132,9 @@ async def ingest_source(
         result.error = str(exc)
         if not dry_run:
             try:
-                source = get_or_create_source(session, adapter)
+                source = source or get_or_create_source(session, adapter)
                 source.last_fetch_at = datetime.now(tz=UTC)
+                _save_adapter_oauth_state(source, adapter)
                 session.flush()
             except Exception as db_exc:
                 session.rollback()
@@ -137,8 +153,9 @@ async def ingest_source(
         result.new = len(items)
         return result
 
-    source = get_or_create_source(session, adapter)
+    source = source or get_or_create_source(session, adapter)
     source.last_fetch_at = datetime.now(tz=UTC)
+    _save_adapter_oauth_state(source, adapter)
 
     fresh = filter_new(session, items, {adapter.name: source.id})
     result.new = len(fresh)
@@ -156,3 +173,11 @@ async def ingest_source(
         duplicados=result.duplicates,
     )
     return result
+
+
+def _save_adapter_oauth_state(source: Source, adapter: SourceAdapter) -> None:
+    if not hasattr(adapter, "export_oauth_state"):
+        return
+    cfg_json = dict(source.config_json) if isinstance(source.config_json, dict) else {}
+    cfg_json["oauth"] = adapter.export_oauth_state()
+    source.config_json = cfg_json
