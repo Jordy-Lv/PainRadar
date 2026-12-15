@@ -15,9 +15,9 @@ Es idempotente y reanudable:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from painradar.ai.classifier import ClassificationOutput, Classifier
@@ -60,13 +60,16 @@ def select_pending_opportunities(
     track: Track | None = None,
     limit: int = 50,
     ai_available: bool = True,
+    profiles: Profiles | None = None,
+    now: datetime | None = None,
 ) -> list[Opportunity]:
     """Oportunidades aún en estado `new` (o sin fila `outcome` por legado).
 
     Si `track` es `None`, reparte el cupo entre ambos carriles para evitar que
     un carril bloqueado (p. ej. `sales` sin bot) deje al otro sin procesar.
-    Cuando `ai_available=False`, excluye filas bloqueadas esperando IA para que
-    no consuman el cupo de oportunidades listas para reglas o notificación.
+    Cuando `ai_available=False`, excluye filas vigentes esperando IA para que
+    no consuman el cupo de oportunidades listas para reglas, descarte por
+    antigüedad o notificación.
     """
     base = (
         select(Opportunity)
@@ -80,11 +83,23 @@ def select_pending_opportunities(
         .order_by(Opportunity.published_at.desc(), Opportunity.id.desc())
     )
     if not ai_available:
+        prof = profiles or get_profiles()
+        ref_now = now or datetime.now(tz=UTC)
+        sales_cutoff = ref_now - timedelta(hours=prof.sales.filtros.max_antiguedad_horas)
+        contrib_cutoff = ref_now - timedelta(hours=prof.contrib.filtros.max_antiguedad_horas)
         base = base.outerjoin(Assessment, Assessment.opportunity_id == Opportunity.id).where(
             or_(
                 Assessment.id.is_(None),
                 Assessment.passed_rules.is_(False),
                 Opportunity.drafts.any(),
+                and_(
+                    Opportunity.track == Track.SALES,
+                    Opportunity.published_at < sales_cutoff,
+                ),
+                and_(
+                    Opportunity.track == Track.CONTRIB,
+                    Opportunity.published_at < contrib_cutoff,
+                ),
             )
         )
     if track is not None:
@@ -148,6 +163,8 @@ async def process_pending_opportunities(
             track=track,
             limit=limit,
             ai_available=ai.is_configured(),
+            profiles=prof,
+            now=now,
         )
         for opp in pending:
             if not dry_run:

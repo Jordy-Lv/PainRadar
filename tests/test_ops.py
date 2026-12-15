@@ -212,9 +212,12 @@ def test_scheduler_registra_backup_si_sqlite_en_archivo(
 def test_sqlite_uri_backup_reloj_atras_y_salud_sin_last_fetch(
     session: Session, profiles: Profiles, tmp_path: Any
 ) -> None:
-    uri_path = sqlite_file_path_from_url("sqlite:///file:/tmp/my%20db.sqlite?mode=rwc")
+    uri_path = sqlite_file_path_from_url("sqlite:///file:/tmp/my%20db.sqlite?uri=true&mode=rwc")
     assert uri_path is not None
     assert uri_path.as_posix().endswith("tmp/my db.sqlite")
+    plain_file_prefix = sqlite_file_path_from_url("sqlite:///file:literal.db")
+    assert plain_file_prefix is not None
+    assert plain_file_prefix.name == "file:literal.db"
 
     db_file = tmp_path / "painradar-20990101-000000-000000.db"
     db_url = f"sqlite:///{db_file.as_posix()}"

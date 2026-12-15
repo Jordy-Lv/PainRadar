@@ -110,9 +110,17 @@ async def ingest_source(
 
     if not dry_run and hasattr(adapter, "load_oauth_state") and adapter.is_configured():
         try:
-            source = get_or_create_source(session, adapter)
-            cfg_json = source.config_json if isinstance(source.config_json, dict) else {}
-            adapter.load_oauth_state(cfg_json.get("oauth"))
+            existing_src = session.execute(
+                select(Source).where(Source.name == adapter.name)
+            ).scalar_one_or_none()
+            if existing_src is not None:
+                cfg_json = (
+                    existing_src.config_json
+                    if isinstance(existing_src.config_json, dict)
+                    else {}
+                )
+                adapter.load_oauth_state(cfg_json.get("oauth"))
+                source = existing_src
         except Exception as db_exc:
             session.rollback()
             source = None

@@ -102,11 +102,19 @@ class UpworkAdapter(HttpSourceAdapter):
         """Restaura tokens OAuth2 rotados desde almacenamiento persistente."""
         if not isinstance(state, dict):
             return
+        cfg_cid = self.settings.upwork_client_id or ""
+        if state.get("configured_client_id", "") != cfg_cid:
+            return
         cfg_rt = self.settings.upwork_refresh_token or ""
-        if state.get("configured_refresh_token", "") == cfg_rt and state.get("refresh_token"):
+        refresh_matches = state.get("configured_refresh_token", "") == cfg_rt
+        if refresh_matches and state.get("refresh_token"):
             self._refresh_token = str(state["refresh_token"])
         cfg_at = self.settings.upwork_access_token or ""
-        if state.get("configured_access_token", "") == cfg_at and state.get("access_token"):
+        if (
+            refresh_matches
+            and state.get("configured_access_token", "") == cfg_at
+            and state.get("access_token")
+        ):
             raw_exp = state.get("expires_at")
             if isinstance(raw_exp, str) and raw_exp:
                 try:
@@ -122,6 +130,7 @@ class UpworkAdapter(HttpSourceAdapter):
     def export_oauth_state(self) -> dict[str, Any]:
         """Serializa el estado OAuth2 actual para persistirlo entre ejecuciones."""
         return {
+            "configured_client_id": self.settings.upwork_client_id or "",
             "configured_refresh_token": self.settings.upwork_refresh_token or "",
             "configured_access_token": self.settings.upwork_access_token or "",
             "refresh_token": self._refresh_token,

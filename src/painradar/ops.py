@@ -13,7 +13,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from sqlalchemy import inspect, select, text
@@ -71,11 +71,17 @@ def sqlite_file_path_from_url(database_url: str) -> Path | None:
     db = (parsed.database or "").strip()
     if not db or db == ":memory:":
         return None
-    if db.startswith("file:"):
+    uri_mode = str(parsed.query.get("uri", "")).strip().lower() in ("1", "true", "yes", "on")
+    if uri_mode and db.startswith("file:"):
         uri_parsed = urlparse(db)
-        if uri_parsed.path in ("", ":memory:") or "mode=memory" in (uri_parsed.query or ""):
+        mode_q = str(parsed.query.get("mode", "")).strip().lower()
+        if (
+            uri_parsed.path in ("", ":memory:")
+            or mode_q == "memory"
+            or "mode=memory" in (uri_parsed.query or "")
+        ):
             return None
-        return Path(url2pathname(unquote(uri_parsed.path)))
+        return Path(url2pathname(uri_parsed.path))
     return Path(db)
 
 
