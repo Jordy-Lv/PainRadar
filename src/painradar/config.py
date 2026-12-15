@@ -25,10 +25,15 @@ class Settings(BaseSettings):
     freelancer_oauth_token: str | None = None
     freelancer_env: Literal["prod", "sandbox"] = "prod"
     imap_host: str | None = None
+    imap_port: int = 993
     imap_user: str | None = None
     imap_password: str | None = None
+    imap_folder: str = "INBOX"
+    imap_lookback_days: int = 3
     upwork_client_id: str | None = None
     upwork_client_secret: str | None = None
+    upwork_access_token: str | None = None
+    upwork_refresh_token: str | None = None
 
     # track contrib
     github_token: str | None = None
@@ -39,12 +44,24 @@ class Settings(BaseSettings):
 
     # ia
     anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-haiku-4-5-20251001"
 
     # dos bots: uno vende, otro ayuda
     telegram_sales_bot_token: str | None = None
     telegram_sales_chat_id: str | None = None
     telegram_contrib_bot_token: str | None = None
     telegram_contrib_chat_id: str | None = None
+    telegram_poll_seconds: int = 10
+    weekly_report_enabled: bool = True
+    weekly_report_day: str = "sun"
+    weekly_report_hour_utc: int = 20
+
+    # operacion y despliegue (fase 4)
+    backup_enabled: bool = True
+    backup_dir: Path = Path("data/backups")
+    backup_retain_count: int = Field(default=7, ge=1)
+    backup_hour_utc: int = Field(default=3, ge=0, le=23)
+    health_max_stale_factor: float = Field(default=3.0, ge=1.0)
 
     database_url: str = "sqlite:///data/painradar.db"
     mode: Literal["discovery", "live"] = "discovery"
@@ -74,6 +91,8 @@ class SalesFilters(BaseModel):
     paises_excluidos: list[str] = Field(default_factory=list)
     keywords_veto: list[str] = Field(default_factory=list)
     max_antiguedad_horas: float = 24
+    min_fit_score: int = Field(default=3, ge=1, le=5)
+    min_quality_score: int = Field(default=3, ge=1, le=5)
 
 
 class ContribFilters(BaseModel):
@@ -84,6 +103,8 @@ class ContribFilters(BaseModel):
     solo_sin_responder: bool = True
     max_esfuerzo_horas: float = 2.0
     keywords_veto: list[str] = Field(default_factory=list)
+    min_fit_score: int = Field(default=3, ge=1, le=5)
+    min_quality_score: int = Field(default=3, ge=1, le=5)
 
 
 class GithubTargets(BaseModel):

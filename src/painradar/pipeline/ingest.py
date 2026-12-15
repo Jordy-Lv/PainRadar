@@ -18,8 +18,8 @@ from painradar.models import Opportunity, Outcome, Source
 from painradar.models.enums import OutcomeStatus
 from painradar.models.schemas import NormalizedOpportunity
 from painradar.pipeline.dedupe import filter_new
-from painradar.sources import DEFAULT_POLL_INTERVALS, HttpSourceAdapter
-from painradar.sources.base import SourceError, SourceNotConfigured
+from painradar.sources import DEFAULT_POLL_INTERVALS
+from painradar.sources.base import SourceAdapter, SourceError, SourceNotConfigured
 
 log = get_logger(__name__)
 
@@ -38,7 +38,7 @@ class IngestResult:
         return self.error is None
 
 
-def get_or_create_source(session: Session, adapter: HttpSourceAdapter) -> Source:
+def get_or_create_source(session: Session, adapter: SourceAdapter) -> Source:
     source = session.execute(select(Source).where(Source.name == adapter.name)).scalar_one_or_none()
     if source is None:
         source = Source(
@@ -99,7 +99,7 @@ def persist(
 
 async def ingest_source(
     session: Session,
-    adapter: HttpSourceAdapter,
+    adapter: SourceAdapter,
     limit: int = 50,
     *,
     dry_run: bool = False,
@@ -115,6 +115,10 @@ async def ingest_source(
         return result
     except SourceError as exc:
         result.error = str(exc)
+        if not dry_run:
+            source = get_or_create_source(session, adapter)
+            source.last_fetch_at = datetime.now(tz=UTC)
+            session.flush()
         log.error("ingesta.fallo", source=adapter.name, error=str(exc))
         return result
 

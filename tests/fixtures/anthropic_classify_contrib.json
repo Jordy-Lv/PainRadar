@@ -1,0 +1,16 @@
+{
+  "id": "msg_01ContribClassify",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-4-5-20251001",
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"vertical\": \"datos\", \"fit_score\": 4, \"quality_score\": 4, \"effort_hours\": 1.2, \"red_flags\": [], \"reasoning\": \"Bug acotado y reproducible en lectura de tipos SQL con pandas.\"}"
+    }
+  ],
+  "usage": {
+    "input_tokens": 390,
+    "output_tokens": 80
+  }
+}

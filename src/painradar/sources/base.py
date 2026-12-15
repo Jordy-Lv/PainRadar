@@ -44,6 +44,10 @@ class SourceAdapter(Protocol):
         """Trae lo más reciente, ya normalizado. No escribe en la base."""
         ...
 
+    async def aclose(self) -> None:
+        """Libera recursos de red si los hubiera."""
+        ...
+
 
 class HttpSourceAdapter:
     """Base con reintentos y backoff exponencial para fuentes sobre HTTP.
