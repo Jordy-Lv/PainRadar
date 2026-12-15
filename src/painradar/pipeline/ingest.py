@@ -116,9 +116,17 @@ async def ingest_source(
     except SourceError as exc:
         result.error = str(exc)
         if not dry_run:
-            source = get_or_create_source(session, adapter)
-            source.last_fetch_at = datetime.now(tz=UTC)
-            session.flush()
+            try:
+                source = get_or_create_source(session, adapter)
+                source.last_fetch_at = datetime.now(tz=UTC)
+                session.flush()
+            except Exception as db_exc:
+                session.rollback()
+                log.warning(
+                    "ingesta.registro_fallo_error",
+                    source=adapter.name,
+                    error=str(db_exc),
+                )
         log.error("ingesta.fallo", source=adapter.name, error=str(exc))
         return result
 

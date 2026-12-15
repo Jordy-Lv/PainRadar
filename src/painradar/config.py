@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import functools
+import math
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -54,7 +55,7 @@ class Settings(BaseSettings):
     telegram_poll_seconds: int = 10
     weekly_report_enabled: bool = True
     weekly_report_day: str = "sun"
-    weekly_report_hour_utc: int = 20
+    weekly_report_hour_utc: int = Field(default=20, ge=0, le=23)
 
     # operacion y despliegue (fase 4)
     backup_enabled: bool = True
@@ -108,6 +109,14 @@ class SalesFilters(BaseModel):
     min_fit_score: int = Field(default=3, ge=1, le=5)
     min_quality_score: int = Field(default=3, ge=1, le=5)
     tasas_usd: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_USD_RATES))
+
+    @field_validator("tasas_usd")
+    @classmethod
+    def _validate_tasas_usd(cls, rates: dict[str, float]) -> dict[str, float]:
+        for code, rate in rates.items():
+            if not math.isfinite(rate) or rate <= 0:
+                raise ValueError(f"Tasa USD inválida para {code}: {rate}")
+        return rates
 
     def to_usd(self, amount: float, currency: str | None) -> float:
         """Convierte un importe a USD usando `tasas_usd` (o nominal si no está)."""

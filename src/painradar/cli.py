@@ -15,7 +15,7 @@ from painradar.config import get_profiles, get_settings
 from painradar.db import create_all, session_scope
 from painradar.logging_setup import setup_logging
 from painradar.models.enums import OutcomeStatus, Track
-from painradar.notify.telegram import TelegramNotifier
+from painradar.notify.telegram import TelegramError, TelegramNotifier
 from painradar.ops import backup_sqlite, check_health
 from painradar.pipeline.ingest import ingest_source
 from painradar.pipeline.process import process_pending_opportunities
@@ -265,19 +265,27 @@ async def _send_reports_telegram(
     try:
         if sales_rep is not None:
             if notifier.is_configured(Track.SALES):
-                await notifier.send_html_message(
-                    Track.SALES, format_sales_report_telegram(sales_rep)
-                )
-                console.print("[green]Reporte de ventas enviado a Telegram.[/green]")
+                try:
+                    await notifier.send_html_message(
+                        Track.SALES, format_sales_report_telegram(sales_rep)
+                    )
+                    console.print("[green]Reporte de ventas enviado a Telegram.[/green]")
+                except TelegramError as exc:
+                    console.print(f"[red]Error enviando reporte de ventas:[/red] {exc}")
             else:
                 console.print("[yellow]Bot de ventas no configurado; envío omitido.[/yellow]")
 
         if contrib_rep is not None:
             if notifier.is_configured(Track.CONTRIB):
-                await notifier.send_html_message(
-                    Track.CONTRIB, format_contrib_report_telegram(contrib_rep)
-                )
-                console.print("[green]Reporte de contribuciones enviado a Telegram.[/green]")
+                try:
+                    await notifier.send_html_message(
+                        Track.CONTRIB, format_contrib_report_telegram(contrib_rep)
+                    )
+                    console.print("[green]Reporte de contribuciones enviado a Telegram.[/green]")
+                except TelegramError as exc:
+                    console.print(
+                        f"[red]Error enviando reporte de contribuciones:[/red] {exc}"
+                    )
             else:
                 console.print(
                     "[yellow]Bot de contribuciones no configurado; envío omitido.[/yellow]"

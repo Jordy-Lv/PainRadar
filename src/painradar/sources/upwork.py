@@ -158,11 +158,19 @@ class UpworkAdapter(HttpSourceAdapter):
         if not access_token:
             raise SourceError("upwork: respuesta OAuth2 sin access_token")
 
+        raw_exp = payload.get("expires_in", 3600)
+        try:
+            expires_in = int(raw_exp)
+        except (TypeError, ValueError) as exc:
+            raise SourceError(f"upwork: expires_in inválido: {raw_exp!r}") from exc
+        if expires_in <= 0:
+            raise SourceError(f"upwork: expires_in debe ser > 0: {expires_in}")
+        new_expiry = now + timedelta(seconds=expires_in * 0.9)
+
         self._token = str(access_token)
         if payload.get("refresh_token"):
             self._refresh_token = str(payload["refresh_token"])
-        expires_in = int(payload.get("expires_in", 3600))
-        self._token_expires_at = now + timedelta(seconds=expires_in * 0.9)
+        self._token_expires_at = new_expiry
         await self.aclose()
         return self._token
 
@@ -219,7 +227,7 @@ class UpworkAdapter(HttpSourceAdapter):
         last_error: Exception | None = None
         refreshed_on_401 = False
 
-        for attempt in range(self.max_retries):
+        for attempt in range(self.max_retries + 1):
             client = await self._get_client()
             try:
                 response = await client.post(
@@ -229,7 +237,8 @@ class UpworkAdapter(HttpSourceAdapter):
                 last_error = exc
                 if attempt + 1 < self.max_retries:
                     await self._sleep_backoff(attempt)
-                continue
+                    continue
+                break
 
             if (
                 response.status_code == 401
@@ -255,7 +264,8 @@ class UpworkAdapter(HttpSourceAdapter):
                 last_error = SourceError(f"{self.name}: HTTP {response.status_code}")
                 if attempt + 1 < self.max_retries:
                     await self._sleep_backoff(attempt, retry_after)
-                continue
+                    continue
+                break
 
             if response.status_code >= 400:
                 raise SourceError(
@@ -264,11 +274,14 @@ class UpworkAdapter(HttpSourceAdapter):
                 )
 
             try:
-                data: dict[str, Any] = response.json()
+                data: Any = response.json()
             except ValueError as exc:
                 raise SourceError(
                     f"{self.name}: respuesta GraphQL no es JSON válido"
                 ) from exc
+
+            if not isinstance(data, dict):
+                raise SourceError(f"{self.name}: respuesta GraphQL debe ser un objeto JSON")
 
             search_result = (data.get("data") or {}).get("marketplaceJobPostingsSearch")
             if data.get("errors") and not search_result:

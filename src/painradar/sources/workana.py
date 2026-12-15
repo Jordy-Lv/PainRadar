@@ -254,6 +254,7 @@ class WorkanaAdapter:
         if not items and text_body:
             bounded_text = text_body[:MAX_EMAIL_BODY_CHARS]
             plain_matches = list(_PLAIN_JOB_RE.finditer(bounded_text))
+            is_digest = len(plain_matches) > 1
             for idx, match in enumerate(plain_matches):
                 slug = match.group(1).strip()
                 if slug in items:
@@ -265,8 +266,15 @@ class WorkanaAdapter:
                     if idx + 1 < len(plain_matches)
                     else min(len(bounded_text), match.end() + 1200)
                 )
-                snippet = " ".join(bounded_text[start_ctx:end_ctx].split())
-                title = _clean_subject(subject) or slug.replace("-", " ").title()
+                raw_lines = bounded_text[start_ctx:end_ctx].splitlines()
+                clean_lines = [" ".join(ln.split()) for ln in raw_lines if ln.strip()]
+                snippet = "\n".join(clean_lines)
+                slug_title = slug.replace("-", " ").title()
+                title = (
+                    slug_title
+                    if is_digest
+                    else (_clean_subject(subject) or slug_title)
+                )
                 items[slug] = self._build_opportunity(
                     slug=slug,
                     title=title,

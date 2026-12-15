@@ -208,7 +208,13 @@ async def _process_single(
         stats.passed_rules += 1
     else:
         if not assessment.passed_rules:
-            if opportunity.outcome is None or opportunity.outcome.status == OutcomeStatus.NEW:
+            if (
+                not dry_run
+                and (
+                    opportunity.outcome is None
+                    or opportunity.outcome.status == OutcomeStatus.NEW
+                )
+            ):
                 mark_outcome_discarded(
                     opportunity,
                     assessment.rule_reason or "descartada por reglas",
