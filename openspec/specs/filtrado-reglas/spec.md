@@ -45,16 +45,22 @@ En el carril de ventas, el sistema SHALL verificar el presupuesto o tarifa
 mínima, el número máximo de propuestas existentes y la lista de países
 excluidos configurados.
 
-Cuando la oportunidad sea por horas, el sistema SHALL comparar el presupuesto
-horario contra la tarifa mínima del vertical detectado; cuando sea de precio
-fijo, SHALL compararlo contra el presupuesto mínimo general del carril de
-ventas.
+Cuando la oportunidad declare una moneda presente en el mapa de tasas a USD del
+criterio, el sistema SHALL convertir el importe a USD antes de compararlo contra
+el presupuesto mínimo fijo o contra la tarifa mínima horaria del vertical.
 
 #### Scenario: Proyecto fijo con presupuesto inferior al mínimo
 
 - **WHEN** un proyecto de precio fijo declara un presupuesto máximo inferior al
   mínimo configurado en ventas
 - **THEN** el sistema lo descarta indicando presupuesto insuficiente
+
+#### Scenario: Proyecto fijo en moneda extranjera inferior al mínimo en USD
+
+- **WHEN** un proyecto declara 500 INR (equivalente a ~6 USD) y el mínimo en
+  ventas es 100 USD
+- **THEN** el sistema convierte el importe a USD y lo descarta por presupuesto
+  insuficiente
 
 #### Scenario: Proyecto por horas que cumple la tarifa del vertical
 

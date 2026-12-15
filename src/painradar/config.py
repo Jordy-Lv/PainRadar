@@ -85,6 +85,20 @@ class Vertical(BaseModel):
     tarifa_min_usd: float | None = None
 
 
+DEFAULT_USD_RATES: dict[str, float] = {
+    "USD": 1.0,
+    "EUR": 1.08,
+    "GBP": 1.27,
+    "CAD": 0.72,
+    "AUD": 0.65,
+    "INR": 0.012,
+    "BRL": 0.18,
+    "MXN": 0.05,
+    "COP": 0.00024,
+    "ARS": 0.001,
+}
+
+
 class SalesFilters(BaseModel):
     presupuesto_min_usd: float = 0
     max_propuestas_existentes: int = 999
@@ -93,6 +107,17 @@ class SalesFilters(BaseModel):
     max_antiguedad_horas: float = 24
     min_fit_score: int = Field(default=3, ge=1, le=5)
     min_quality_score: int = Field(default=3, ge=1, le=5)
+    tasas_usd: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_USD_RATES))
+
+    def to_usd(self, amount: float, currency: str | None) -> float:
+        """Convierte un importe a USD usando `tasas_usd` (o nominal si no está)."""
+        if not currency:
+            return amount
+        code = currency.strip().upper()
+        for k, rate in self.tasas_usd.items():
+            if k.strip().upper() == code and rate > 0:
+                return amount * rate
+        return amount
 
 
 class ContribFilters(BaseModel):

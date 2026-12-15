@@ -223,23 +223,29 @@ class RuleFilter:
             else opportunity.budget_min
         )
         if effective_budget is not None:
+            budget_usd = filtros.to_usd(effective_budget, opportunity.currency)
+            cur_label = (
+                f"{effective_budget:.0f} {opportunity.currency}"
+                if opportunity.currency and opportunity.currency.upper() != "USD"
+                else f"{effective_budget:.0f} USD"
+            )
             if opportunity.is_hourly:
-                if matched_rate is not None and effective_budget < matched_rate:
+                if matched_rate is not None and budget_usd < matched_rate:
                     return RuleDecision(
                         passed=False,
                         vertical=vertical_id,
                         reason=(
-                            f"tarifa horaria ({effective_budget:.0f}) "
-                            f"< mínima ({matched_rate:.0f})"
+                            f"tarifa horaria (~{budget_usd:.0f} USD, {cur_label}) "
+                            f"< mínima ({matched_rate:.0f} USD)"
                         ),
                     )
-            elif effective_budget < filtros.presupuesto_min_usd:
+            elif budget_usd < filtros.presupuesto_min_usd:
                 return RuleDecision(
                     passed=False,
                     vertical=vertical_id,
                     reason=(
-                        f"presupuesto ({effective_budget:.0f}) "
-                        f"< mínimo ({filtros.presupuesto_min_usd:.0f})"
+                        f"presupuesto (~{budget_usd:.0f} USD, {cur_label}) "
+                        f"< mínimo ({filtros.presupuesto_min_usd:.0f} USD)"
                     ),
                 )
 

@@ -47,6 +47,17 @@ sales:
     keywords_veto:
       [wordpress theme, logo design, data entry, entrada de datos,
        social media manager, virtual assistant, article writing]
+    tasas_usd:
+      USD: 1.0
+      EUR: 1.08
+      GBP: 1.27
+      CAD: 0.72
+      AUD: 0.65
+      INR: 0.012
+      BRL: 0.18
+      MXN: 0.05
+      COP: 0.00024
+      ARS: 0.001
 
 # ---------------------------------------------------------------------------
 # TRACK CONTRIBUCIONES — aquí el filtro protege la reputación.

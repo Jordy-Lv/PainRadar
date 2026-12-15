@@ -35,6 +35,7 @@ def _make_opp(
     published_at: datetime | None = None,
     budget_min: float | None = 500.0,
     budget_max: float | None = 1200.0,
+    currency: str | None = "USD",
     is_hourly: bool | None = False,
     bids_count: int | None = 5,
     client_country: str | None = "United States",
@@ -54,7 +55,7 @@ def _make_opp(
         fetched_at=REF_NOW,
         budget_min=budget_min,
         budget_max=budget_max,
-        currency="USD",
+        currency=currency,
         is_hourly=is_hourly,
         bids_count=bids_count,
         client_country=client_country,
@@ -159,6 +160,42 @@ async def test_sales_distingue_presupuesto_fijo_de_tarifa_horaria(
     assert ok_hourly.passed is True
     assert ok_hourly.vertical == "datos"
     assert (await rf.evaluate(opp_hourly_low, now=REF_NOW)).passed is False
+
+
+async def test_sales_convierte_divisa_extranjera_a_usd(
+    session: Session, profiles: Profiles
+) -> None:
+    src = _seed_source(session, "freelancer", Track.SALES)
+    # 500 INR son ~6 USD -> debe rechazarse frente al mínimo de 100 USD.
+    opp_inr = _make_opp(
+        session,
+        src,
+        ext_id="inr-1",
+        url="https://www.freelancer.com/projects/sql/inr-barato",
+        budget_min=300.0,
+        budget_max=500.0,
+        currency="INR",
+        is_hourly=False,
+    )
+    # 95 EUR son ~102.6 USD -> debe pasar el mínimo de 100 USD.
+    opp_eur = _make_opp(
+        session,
+        src,
+        ext_id="eur-1",
+        url="https://www.freelancer.com/projects/sql/eur-ok",
+        budget_min=80.0,
+        budget_max=95.0,
+        currency="EUR",
+        is_hourly=False,
+    )
+
+    rf = RuleFilter(profiles=profiles)
+    d_inr = await rf.evaluate(opp_inr, now=REF_NOW)
+    d_eur = await rf.evaluate(opp_eur, now=REF_NOW)
+
+    assert d_inr.passed is False
+    assert "INR" in (d_inr.reason or "")
+    assert d_eur.passed is True
 
 
 async def test_sales_rechaza_competencia_alta_y_pais_excluido(
