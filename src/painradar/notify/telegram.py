@@ -249,18 +249,29 @@ class TelegramNotifier:
             update_id = upd.get("update_id")
             cb = upd.get("callback_query")
             if isinstance(cb, dict):
-                with session_scope_fn() as session:
-                    handled = await self.handle_callback_query(
-                        session,
-                        track,
-                        cb,
-                        ai_client=ai_client,
-                        profiles=profiles,
+                try:
+                    with session_scope_fn() as session:
+                        handled = await self.handle_callback_query(
+                            session,
+                            track,
+                            cb,
+                            ai_client=ai_client,
+                            profiles=profiles,
+                        )
+                        if handled:
+                            processed += 1
+                except TelegramError as exc:
+                    # Los handlers confirman en BD antes de hablar con Telegram, así que un
+                    # fallo aquí no pierde la decisión. Reintentar el update lo reprocesaría
+                    # en cada sondeo (regenerando y pagando de nuevo) y bloquearía los
+                    # siguientes botones del bot: se registra y se avanza el offset.
+                    log.warning(
+                        "telegram.callback_error",
+                        track=str(track),
+                        update_id=update_id,
+                        error=str(exc),
                     )
-                    if handled:
-                        processed += 1
 
-            # Solo avanzamos el offset tras procesar el update sin errores transitorios.
             if isinstance(update_id, int):
                 self._offsets[track] = update_id + 1
         return processed
@@ -438,7 +449,7 @@ class TelegramNotifier:
             f"Pago verificado: {verified}\n"
             f"Propuestas actuales: {bids}"
         )
-        await self._answer_callback(track, callback_id, summary[:195], show_alert=True)
+        await self._answer_callback_safe(track, callback_id, summary[:195], show_alert=True)
         return True
 
     async def _handle_regen_callback(
@@ -481,23 +492,31 @@ class TelegramNotifier:
             )
             return False
 
+        confirmation = f"🔄 Borrador regenerado (rev {new_draft.revision})"
         if message_id is not None:
-            await self._api_call(
-                track,
-                "editMessageText",
-                {
-                    "chat_id": chat_id,
-                    "message_id": message_id,
-                    "text": format_opportunity_message(opportunity, new_draft),
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                    "reply_markup": build_inline_keyboard(opportunity),
-                },
-            )
+            try:
+                await self._api_call(
+                    track,
+                    "editMessageText",
+                    {
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "text": format_opportunity_message(opportunity, new_draft),
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                        "reply_markup": build_inline_keyboard(opportunity),
+                    },
+                )
+            except TelegramError as exc:
+                # El borrador ya está guardado: no se regenera otra vez por esto.
+                log.warning(
+                    "telegram.regen_edit_error",
+                    opportunity_id=opportunity.id,
+                    error=str(exc),
+                )
+                confirmation += " — no se pudo actualizar el mensaje"
 
-        await self._answer_callback_safe(
-            track, callback_id, f"🔄 Borrador regenerado (rev {new_draft.revision})"
-        )
+        await self._answer_callback_safe(track, callback_id, confirmation)
         return True
 
     async def _answer_callback_safe(

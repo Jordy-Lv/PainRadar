@@ -62,3 +62,26 @@ El sistema SHALL ignorar toda interacción procedente de un chat no autorizado.
   coincide con el configurado
 - **THEN** el sistema ignora la operación sin modificar el registro de resultado
   ni invocar a la IA
+
+### Requirement: Un fallo de Telegram al atender un botón no bloquea el bot
+
+El sistema SHALL procesar cada pulsación de botón una única vez: si Telegram
+rechaza la confirmación de la pulsación o la edición del mensaje después de
+haber guardado la decisión o el borrador, el sistema SHALL registrar el error y
+dar el update por procesado, sin repetir el trabajo ni retener las pulsaciones
+siguientes del mismo bot.
+
+#### Scenario: No se puede editar el mensaje tras regenerar
+
+- **WHEN** el usuario pulsa regenerar, el nuevo borrador se guarda y Telegram
+  rechaza la edición del mensaje (por ejemplo, porque se borró)
+- **THEN** el sistema conserva el borrador generado, avisa al usuario de que el
+  mensaje no se pudo actualizar, no vuelve a invocar a la IA en sondeos
+  posteriores y procesa los botones pulsados después
+
+#### Scenario: La confirmación de una pulsación ha caducado
+
+- **WHEN** Telegram rechaza la confirmación de una pulsación por antigua (por
+  ejemplo, tras una caída del servicio)
+- **THEN** el sistema registra el error y sigue procesando las pulsaciones
+  siguientes del mismo bot
