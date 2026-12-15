@@ -6,6 +6,10 @@ Es idempotente y reanudable:
   repetir reglas.
 - Si faltaban los tokens de Telegram, las oportunidades que ya tienen `Draft`
   siguen con `outcome=new` y se notifican sin volver a pagar a Anthropic.
+- Antes de reanudar trabajo de IA sobre una oportunidad ya evaluada se revalida
+  la antigüedad (la única regla que depende del reloj) y se revalidan los
+  umbrales con las puntuaciones cacheadas; lo que ya no califica se persiste como
+  `discarded` con su motivo para que no se reseleccione en cada ciclo.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from datetime import datetime
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from painradar.ai.classifier import Classifier
+from painradar.ai.classifier import ClassificationOutput, Classifier
 from painradar.ai.client import AIError, AINotConfigured, AnthropicClient
 from painradar.ai.writers import write_draft_for_opportunity
 from painradar.config import Profiles, Settings, get_profiles, get_settings
@@ -28,7 +32,12 @@ from painradar.notify.telegram import (
     TelegramNotConfigured,
     TelegramNotifier,
 )
-from painradar.pipeline.rules import GithubRepoCache, RuleFilter, record_rule_decision
+from painradar.pipeline.rules import (
+    GithubRepoCache,
+    RuleFilter,
+    mark_outcome_discarded,
+    record_rule_decision,
+)
 
 log = get_logger(__name__)
 
@@ -158,6 +167,7 @@ async def _process_single(
             return
 
         assessment = record_rule_decision(session, opportunity, decision, now=now)
+        session.commit()
         if not decision.passed:
             stats.discarded_rules += 1
             return
@@ -166,6 +176,23 @@ async def _process_single(
         if not assessment.passed_rules:
             stats.discarded_rules += 1
             return
+        # La antigüedad depende del reloj: una oportunidad que pasó reglas hace días
+        # (p. ej. sin ANTHROPIC_API_KEY) no debe reanudar trabajo de IA si ya
+        # superó `max_antiguedad_horas`. Si ya tiene borrador solo falta notificar.
+        needs_ai_work = assessment.fit_score is None or not opportunity.drafts
+        if needs_ai_work:
+            stale = rule_filter.check_age(opportunity, now=now)
+            if stale is not None:
+                stats.discarded_rules += 1
+                if not dry_run:
+                    mark_outcome_discarded(opportunity, stale.reason, now=now)
+                    session.flush()
+                    log.info(
+                        "pipeline.descarte_antiguedad_reanudacion",
+                        opportunity_id=opportunity.id,
+                        motivo=stale.reason,
+                    )
+                return
         stats.passed_rules += 1
         if dry_run:
             return
@@ -179,6 +206,7 @@ async def _process_single(
             assessment, passed_ai = await classifier.classify_and_record(
                 session, opportunity, now=now
             )
+            session.commit()
             stats.classified += 1
         except AINotConfigured:
             return
@@ -196,8 +224,6 @@ async def _process_single(
             return
     else:
         # Ya clasificada en una corrida previa: verificamos que siga cumpliendo umbrales.
-        from painradar.ai.classifier import ClassificationOutput
-
         cached_out = ClassificationOutput(
             vertical=assessment.vertical,
             fit_score=assessment.fit_score,
@@ -206,8 +232,12 @@ async def _process_single(
             red_flags=list(assessment.red_flags_json or []),
             reasoning=assessment.reasoning or "-",
         )
-        passed_cached, _ = classifier.passes_thresholds(opportunity, cached_out)
+        passed_cached, reject_reason = classifier.passes_thresholds(opportunity, cached_out)
         if not passed_cached:
+            # Persistir el descarte: si quedara en `new` se reseleccionaría en cada
+            # ciclo y los reportes la omitirían.
+            mark_outcome_discarded(opportunity, reject_reason, now=now)
+            session.flush()
             stats.discarded_ai += 1
             return
 
@@ -219,6 +249,7 @@ async def _process_single(
             draft = await write_draft_for_opportunity(
                 session, opportunity, ai_client, profiles=profiles
             )
+            session.commit()
             stats.drafted += 1
         except AIError as exc:
             stats.errors += 1
@@ -242,6 +273,7 @@ async def _process_single(
 
     try:
         await notifier.notify_opportunity(session, opportunity, draft, now=now)
+        session.commit()
         stats.notified += 1
     except TelegramNotConfigured:
         return

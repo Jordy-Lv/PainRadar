@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -14,6 +16,7 @@ from painradar.db import create_all, session_scope
 from painradar.logging_setup import setup_logging
 from painradar.models.enums import OutcomeStatus, Track
 from painradar.notify.telegram import TelegramNotifier
+from painradar.ops import backup_sqlite, check_health
 from painradar.pipeline.ingest import ingest_source
 from painradar.pipeline.process import process_pending_opportunities
 from painradar.reports import (
@@ -360,6 +363,61 @@ def outcome_cmd(
 
     console.print(
         f"[green]Outcome actualizado:[/green] oportunidad #{opportunity_id} -> {updated.status}"
+    )
+
+
+@app.command("health")
+def health_cmd(
+    max_stale_factor: Annotated[
+        float | None,
+        typer.Option("--max-stale-factor", help="Multiplicador sobre el intervalo de sondeo"),
+    ] = None,
+) -> None:
+    """Verifica BD, esquema y frescura de fuentes (exit 0 sano, 1 degradado)."""
+    try:
+        with session_scope() as session:
+            report = check_health(session, max_stale_factor=max_stale_factor)
+    except Exception as exc:
+        console.print(f"[red]Error al verificar salud:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title=f"Salud del sistema ({'OK' if report.healthy else 'DEGRADADO'})")
+    table.add_column("Fuente")
+    table.add_column("Estado")
+    table.add_column("Último éxito")
+    for src in report.sources:
+        age = f"{src.age_seconds:.0f}s" if src.age_seconds is not None else "-"
+        table.add_row(src.name, src.status, age)
+    if report.sources:
+        console.print(table)
+
+    if not report.healthy:
+        console.print(f"[red]Estado degradado:[/red] {report.detail}")
+        raise typer.Exit(code=1)
+    console.print("[green]Sistema sano.[/green]")
+
+
+@app.command("backup")
+def backup_cmd(
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", "-o", help="Directorio destino de copias"),
+    ] = None,
+    retain: Annotated[
+        int | None,
+        typer.Option("--retain", "-r", help="Número de copias recientes a conservar"),
+    ] = None,
+) -> None:
+    """Crea una copia de seguridad en caliente de SQLite WAL y aplica rotación."""
+    try:
+        res = backup_sqlite(output_dir=output_dir, retain=retain)
+    except (ValueError, FileNotFoundError, sqlite3.Error, OSError) as exc:
+        console.print(f"[red]Error de respaldo:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[green]Respaldo creado:[/green] {res.path} "
+        f"({res.size_bytes} bytes, {res.pruned} antiguos eliminados)"
     )
 
 

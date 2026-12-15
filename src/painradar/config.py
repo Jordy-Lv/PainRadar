@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     weekly_report_day: str = "sun"
     weekly_report_hour_utc: int = 20
 
+    # operacion y despliegue (fase 4)
+    backup_enabled: bool = True
+    backup_dir: Path = Path("data/backups")
+    backup_retain_count: int = Field(default=7, ge=1)
+    backup_hour_utc: int = Field(default=3, ge=0, le=23)
+    health_max_stale_factor: float = Field(default=3.0, ge=1.0)
+
     database_url: str = "sqlite:///data/painradar.db"
     mode: Literal["discovery", "live"] = "discovery"
     log_level: str = "INFO"

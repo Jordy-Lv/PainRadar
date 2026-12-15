@@ -25,6 +25,7 @@ from painradar.db import session_scope
 from painradar.logging_setup import get_logger
 from painradar.models.enums import Track
 from painradar.notify.telegram import TelegramError, TelegramNotifier
+from painradar.ops import backup_sqlite, sqlite_file_path_from_url
 from painradar.pipeline.ingest import IngestResult, ingest_source
 from painradar.pipeline.process import ProcessStats, process_pending_opportunities
 from painradar.pipeline.rules import GithubRepoCache
@@ -155,6 +156,20 @@ async def send_weekly_reports_job(
             log.error("scheduler.reporte_error", track=str(track), error=str(exc))
 
     return sent
+
+
+async def run_backup_job(*, settings: Settings) -> None:
+    """Ejecuta respaldo diario en caliente en hilo separado sin bloquear el loop."""
+    try:
+        res = await asyncio.to_thread(
+            backup_sqlite,
+            database_url=settings.database_url,
+            output_dir=settings.backup_dir,
+            retain=settings.backup_retain_count,
+        )
+        log.info("scheduler.backup_ok", path=str(res.path), pruned=res.pruned)
+    except Exception as exc:
+        log.error("scheduler.backup_error", error=str(exc))
 
 
 async def run_once(
@@ -303,6 +318,19 @@ def build_scheduler(
                 day=settings.weekly_report_day,
                 hour_utc=settings.weekly_report_hour_utc,
             )
+
+    if settings.backup_enabled and sqlite_file_path_from_url(settings.database_url) is not None:
+        scheduler.add_job(
+            run_backup_job,
+            trigger="cron",
+            hour=settings.backup_hour_utc,
+            minute=15,
+            id="ops:backup",
+            kwargs={"settings": settings},
+            max_instances=1,
+            coalesce=True,
+        )
+        log.info("scheduler.backup_programado", hour_utc=settings.backup_hour_utc)
 
     return scheduler
 

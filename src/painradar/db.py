@@ -35,14 +35,20 @@ def get_engine() -> Engine:
     if _engine is None:
         url = get_settings().database_url
         _ensure_sqlite_dir(url)
-        _engine = create_engine(url, echo=False, future=True)
+        _engine = create_engine(
+            url,
+            echo=False,
+            future=True,
+            connect_args={"timeout": 30.0} if url.startswith("sqlite") else {},
+        )
         if url.startswith("sqlite"):
 
             @event.listens_for(_engine, "connect")
             def _set_sqlite_pragmas(dbapi_conn, _record):  # type: ignore[no-untyped-def]
                 cursor = dbapi_conn.cursor()
-                # WAL: permite leer mientras el scheduler escribe.
+                # WAL + synchronous=NORMAL: lecturas concurrentes sin bloquear al scheduler.
                 cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.close()
 

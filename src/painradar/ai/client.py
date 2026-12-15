@@ -165,8 +165,7 @@ class AnthropicClient:
                     f"Anthropic HTTP {response.status_code}: {response.text[:250]}"
                 )
 
-            result: dict[str, Any] = response.json()
-            return result
+            return _parse_envelope(response)
 
         raise AIError(f"Anthropic agotó {self.max_retries} intentos") from last_error
 
@@ -175,6 +174,35 @@ def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> floa
     in_rate, out_rate = MODEL_PRICING_PER_MTOK.get(model, DEFAULT_PRICING_PER_MTOK)
     cost = (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0
     return round(cost, 6)
+
+
+def _parse_envelope(response: httpx.Response) -> dict[str, Any]:
+    """Decodifica y valida el sobre de Messages API; cualquier anomalía es `AIError`.
+
+    Un 200 con cuerpo no-JSON (proxy, HTML de error, truncado) no debe escapar
+    como `JSONDecodeError`: abortaría el lote entero en vez de solo esta oportunidad.
+    """
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise AIError(
+            f"Anthropic devolvió HTTP {response.status_code} con cuerpo no JSON: "
+            f"{response.text[:200]}"
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise AIError("El sobre de respuesta de Anthropic debe ser un objeto JSON")
+    if not isinstance(data.get("content"), list):
+        raise AIError("El sobre de respuesta de Anthropic no trae una lista `content`")
+    usage = data.get("usage")
+    if usage is not None:
+        if not isinstance(usage, dict):
+            raise AIError("El campo `usage` de Anthropic debe ser un objeto")
+        for key in ("input_tokens", "output_tokens"):
+            value = usage.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                raise AIError(f"El campo `usage.{key}` de Anthropic debe ser entero")
+    return data
 
 
 def _extract_text_blocks(data: dict[str, Any]) -> str:

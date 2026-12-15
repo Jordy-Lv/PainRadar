@@ -101,7 +101,14 @@ class GithubRepoCache:
             )
             return None
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            log.warning("github.repo_cache_json_invalido", repo=repo)
+            return None
+        if not isinstance(data, dict):
+            log.warning("github.repo_cache_json_inesperado", repo=repo)
+            return None
         raw_stars = data.get("stargazers_count")
         if not isinstance(raw_stars, int):
             return None
@@ -131,11 +138,6 @@ class RuleFilter:
             if track == Track.SALES
             else self.profiles.contrib.filtros.keywords_veto
         )
-        max_age_hours = (
-            self.profiles.sales.filtros.max_antiguedad_horas
-            if track == Track.SALES
-            else self.profiles.contrib.filtros.max_antiguedad_horas
-        )
 
         tags_text = " ".join(opportunity.tags_json or [])
         haystack = f"{opportunity.title} {opportunity.description} {tags_text}".lower()
@@ -144,13 +146,9 @@ class RuleFilter:
             if kw.lower() in haystack:
                 return RuleDecision(passed=False, reason=f"keyword de veto: {kw}")
 
-        published = _as_utc(opportunity.published_at)
-        age_hours = max(0.0, (ref_now - published).total_seconds() / 3600.0)
-        if age_hours > max_age_hours:
-            return RuleDecision(
-                passed=False,
-                reason=f"antigüedad ({age_hours:.1f}h) > máximo ({max_age_hours:g}h)",
-            )
+        age_rejection = self.check_age(opportunity, now=ref_now)
+        if age_rejection is not None:
+            return age_rejection
 
         matched = self.profiles.match_vertical(
             opportunity.title, opportunity.description, tags_text
@@ -164,6 +162,29 @@ class RuleFilter:
             min_rate = matched.tarifa_min_usd if matched else None
             return self._evaluate_sales(opportunity, vertical_id, matched_rate=min_rate)
         return await self._evaluate_contrib(opportunity, vertical_id, now=ref_now)
+
+    def check_age(
+        self, opportunity: Opportunity, *, now: datetime | None = None
+    ) -> RuleDecision | None:
+        """Regla de antigüedad aislada: `None` si sigue en ventana, rechazo si no.
+
+        Es la única regla que depende del reloj, así que el orquestador la
+        revalida antes de reanudar trabajo de IA en oportunidades ya evaluadas.
+        """
+        ref_now = now or datetime.now(tz=UTC)
+        max_age_hours = (
+            self.profiles.sales.filtros.max_antiguedad_horas
+            if Track(opportunity.track) == Track.SALES
+            else self.profiles.contrib.filtros.max_antiguedad_horas
+        )
+        published = _as_utc(opportunity.published_at)
+        age_hours = max(0.0, (ref_now - published).total_seconds() / 3600.0)
+        if age_hours > max_age_hours:
+            return RuleDecision(
+                passed=False,
+                reason=f"antigüedad ({age_hours:.1f}h) > máximo ({max_age_hours:g}h)",
+            )
+        return None
 
     def _evaluate_sales(
         self,
@@ -302,19 +323,30 @@ def record_rule_decision(
             assessment.vertical = decision.vertical
 
     if not decision.passed:
-        if opportunity.outcome is None:
-            opportunity.outcome = Outcome(
-                status=OutcomeStatus.DISCARDED,
-                discard_reason=decision.reason,
-                updated_at=ref_now,
-            )
-        else:
-            opportunity.outcome.status = OutcomeStatus.DISCARDED
-            opportunity.outcome.discard_reason = decision.reason
-            opportunity.outcome.updated_at = ref_now
+        mark_outcome_discarded(opportunity, decision.reason, now=ref_now)
 
     session.flush()
     return assessment
+
+
+def mark_outcome_discarded(
+    opportunity: Opportunity,
+    reason: str | None,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Pasa `outcome` a `discarded` con motivo y fecha (crea la fila si falta)."""
+    ref_now = now or datetime.now(tz=UTC)
+    if opportunity.outcome is None:
+        opportunity.outcome = Outcome(
+            status=OutcomeStatus.DISCARDED,
+            discard_reason=reason,
+            updated_at=ref_now,
+        )
+    else:
+        opportunity.outcome.status = OutcomeStatus.DISCARDED
+        opportunity.outcome.discard_reason = reason
+        opportunity.outcome.updated_at = ref_now
 
 
 def _as_utc(dt: datetime) -> datetime:

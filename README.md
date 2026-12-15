@@ -37,6 +37,16 @@ uv run painradar run --once                               # un ciclo completo se
 uv run painradar run                                      # scheduler continuo + callbacks Telegram
 uv run painradar report --days 7                          # embudo y métricas por vertical
 uv run painradar outcome 12 won --notes "Contrato cerrado" # registra desenlace diferido
+uv run painradar health                                   # verifica BD y frescura de fuentes
+uv run painradar backup                                   # copia en caliente de SQLite WAL
+```
+
+## Deploy con Docker
+
+```bash
+cp .env.example .env      # rellena tus tokens
+docker compose up -d --build
+docker compose logs -f
 ```
 
 ## Credenciales
@@ -78,6 +88,7 @@ src/painradar/
 ├── ai/           clasificador + redactores (ProposalWriter / ReplyWriter) con Claude Haiku
 ├── notify/       dos bots de Telegram + procesador de callbacks inline
 ├── reports.py    reportes semanales por carril y analítica de Fase 0
+├── ops.py        healthcheck y backup diario en caliente (SQLite WAL)
 ├── models/       tablas SQLAlchemy + esquemas Pydantic
 ├── scheduler.py  APScheduler periódico por fuente + polling de callbacks
 ├── config.py     .env (secretos) + perfiles.yaml (criterio)
@@ -108,6 +119,7 @@ openspec list
 | `notificacion-telegram` | Dos bots separados y actualización de `outcome` vía botones inline |
 | `ejecucion-continua` | Modo `discovery` vs `live` y planificador periódico por fuente |
 | `reportes-metricas` | Embudo semanal, conversión, presupuestos y rastro público por vertical |
+| `operacion-despliegue` | Healthcheck de BD/fuentes y backup en caliente con rotación |
 
 ## Estado
 
@@ -117,10 +129,11 @@ openspec list
   callbacks inline y `APScheduler` continuo.
 - **Fase 3 — completa.** `WorkanaAdapter` (IMAP solo lectura), `UpworkAdapter`
   (GraphQL + OAuth2), reportes semanales por bot/CLI y cierre de outcomes diferidos.
+- **Fase 4 — completa.** `painradar health`, `painradar backup` diario en caliente
+  con rotación, `Dockerfile` multi-stage no-root y `docker-compose.yml`.
 - **Fase 0 (descubrimiento) — activa** en cuanto haya un token. `MODE=discovery`
   captura todo sin filtrar y sin gastar en IA, y `painradar report` agrupa la
   demanda por vertical con datos reales.
-- Fase 4: Docker multi-stage, healthcheck y deploy en VPS.
 
 ## Contribuir y licencia
 

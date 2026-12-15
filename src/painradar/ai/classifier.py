@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from painradar.ai.client import AnthropicClient, LLMCallResult
+from painradar.ai.client import AIError, AnthropicClient, LLMCallResult
 from painradar.config import Profiles, get_profiles
 from painradar.logging_setup import get_logger
 from painradar.models import Assessment, Opportunity, Outcome
@@ -49,13 +49,21 @@ class Classifier:
         track = Track(opportunity.track)
         system_prompt = self._build_system_prompt(track)
         user_prompt = self._build_user_prompt(opportunity, track)
-        return await self.ai_client.complete_json(
+        call = await self.ai_client.complete_json(
             system=system_prompt,
             user=user_prompt,
             schema=ClassificationOutput,
             max_tokens=600,
             temperature=0.1,
         )
+        if track == Track.CONTRIB and call.parsed.effort_hours is None:
+            # Sin estimación no se puede aplicar `max_esfuerzo_horas`: es un error de
+            # esquema recuperable (se reintenta en el siguiente ciclo), no un aprobado.
+            raise AIError(
+                "Respuesta de IA no cumple el esquema ClassificationOutput: "
+                "falta `effort_hours` en el carril contrib"
+            )
+        return call
 
     def passes_thresholds(
         self, opportunity: Opportunity, output: ClassificationOutput
@@ -78,10 +86,9 @@ class Classifier:
             return True, None
 
         filtros_c = self.profiles.contrib.filtros
-        if (
-            output.effort_hours is not None
-            and output.effort_hours > filtros_c.max_esfuerzo_horas
-        ):
+        if output.effort_hours is None:
+            return False, "esfuerzo no estimado por el clasificador"
+        if output.effort_hours > filtros_c.max_esfuerzo_horas:
             return (
                 False,
                 f"esfuerzo estimado ({output.effort_hours:.1f}h) "

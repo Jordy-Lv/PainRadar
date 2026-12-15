@@ -115,6 +115,10 @@ async def ingest_source(
         return result
     except SourceError as exc:
         result.error = str(exc)
+        if not dry_run:
+            source = get_or_create_source(session, adapter)
+            source.last_fetch_at = datetime.now(tz=UTC)
+            session.flush()
         log.error("ingesta.fallo", source=adapter.name, error=str(exc))
         return result
 
