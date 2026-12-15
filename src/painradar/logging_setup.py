@@ -13,6 +13,9 @@ def setup_logging(level: str = "INFO", *, json_output: bool | None = None) -> No
         json_output = not sys.stderr.isatty()
 
     logging.basicConfig(format="%(message)s", stream=sys.stderr, level=level.upper())
+    # Evita exponer tokens en URLs (p. ej. Bot API de Telegram `/bot<TOKEN>/...`) en logs INFO.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     renderer: structlog.types.Processor = (
         structlog.processors.JSONRenderer()

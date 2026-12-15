@@ -15,6 +15,7 @@ import email
 import html
 import imaplib
 import re
+import ssl
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.header import decode_header
@@ -44,9 +45,11 @@ _IMAP_MONTHS = (
     "Dec",
 )
 
+MAX_EMAIL_BODY_CHARS = 150_000
+
 _ANCHOR_JOB_RE = re.compile(
-    r'<a\b[^>]*href=["\']https?://(?:www\.)?workana\.com/(?:[a-z]{2}/)?job/'
-    r'([a-zA-Z0-9_-]+)(?:\?[^"\']*)?["\'][^>]*>(.*?)</a>',
+    r'<a\b[^<>]{0,400}?href=["\']https?://(?:www\.)?workana\.com/(?:[a-z]{2}/)?job/'
+    r'([a-zA-Z0-9_-]+)(?:\?[^"\']*)?["\'][^<>]{0,400}?>(.*?)</a>',
     re.IGNORECASE | re.DOTALL,
 )
 _PLAIN_JOB_RE = re.compile(
@@ -121,28 +124,36 @@ class WorkanaAdapter:
 
         fetcher = self._mailbox_fetcher or self._fetch_imap_sync
         try:
-            raw_messages = await asyncio.to_thread(fetcher, limit)
+            collected = await asyncio.to_thread(self._fetch_and_parse_sync, fetcher, limit)
         except SourceError:
             raise
         except Exception as exc:
             raise SourceError(f"workana IMAP error: {exc}") from exc
 
-        collected: dict[str, NormalizedOpportunity] = {}
-        for raw_msg in raw_messages:
-            for opp in self.parse_email_bytes(raw_msg):
-                collected[opp.external_id] = opp
-                if len(collected) >= limit:
-                    break
-            if len(collected) >= limit:
-                break
-
         log.info(
             "fuente.fetch",
             source=self.name,
-            correos=len(raw_messages),
             encontrados=len(collected),
         )
         return list(collected.values())[:limit]
+
+    def _fetch_and_parse_sync(
+        self, fetcher: MailboxFetcher, limit: int
+    ) -> dict[str, NormalizedOpportunity]:
+        raw_messages = fetcher(limit)
+        collected: dict[str, NormalizedOpportunity] = {}
+        for raw_msg in raw_messages:
+            try:
+                parsed = self.parse_email_bytes(raw_msg)
+            except Exception as exc:
+                log.warning("workana.correo_malformado", error=str(exc))
+                continue
+            for opp in parsed:
+                # Llegan del más reciente al más antiguo: conservamos la primera ocurrencia.
+                collected.setdefault(opp.external_id, opp)
+                if len(collected) >= limit:
+                    return collected
+        return collected
 
     def _fetch_imap_sync(self, limit: int) -> list[bytes]:
         host = self.settings.imap_host or ""
@@ -156,7 +167,12 @@ class WorkanaAdapter:
         )
 
         try:
-            conn = imaplib.IMAP4_SSL(host, self.settings.imap_port, timeout=20.0)
+            conn = imaplib.IMAP4_SSL(
+                host,
+                self.settings.imap_port,
+                ssl_context=ssl.create_default_context(),
+                timeout=20.0,
+            )
         except OSError as exc:
             raise SourceError(f"workana no pudo conectar a {host}: {exc}") from exc
 
@@ -175,13 +191,17 @@ class WorkanaAdapter:
             status, data = conn.search(
                 None, f'(FROM "workana" SINCE {imap_date})'
             )
-            if status != "OK" or not data or not data[0]:
+            if status != "OK":
+                raise SourceError(f"workana fallo SEARCH IMAP: {status}")
+            if not data or not data[0]:
                 return []
 
             msg_ids = data[0].split()
             for msg_id in reversed(msg_ids[-limit:]):
                 f_status, msg_data = conn.fetch(msg_id, "(BODY.PEEK[])")
-                if f_status != "OK" or not msg_data:
+                if f_status != "OK":
+                    raise SourceError(f"workana fallo FETCH IMAP: {f_status}")
+                if not msg_data:
                     continue
                 for part in msg_data:
                     if isinstance(part, tuple) and isinstance(part[1], bytes):
@@ -204,19 +224,20 @@ class WorkanaAdapter:
         items: dict[str, NormalizedOpportunity] = {}
 
         if html_body:
-            matches = list(_ANCHOR_JOB_RE.finditer(html_body))
+            bounded_html = html_body[:MAX_EMAIL_BODY_CHARS]
+            matches = list(_ANCHOR_JOB_RE.finditer(bounded_html))
             for idx, match in enumerate(matches):
                 slug = match.group(1).strip()
                 anchor_title = _clean_text(match.group(2))
                 # Ignora enlaces secundarios como "Ver proyecto" si ya capturamos el slug.
                 if slug in items:
                     continue
-                next_pos = min(len(html_body), match.end() + 1800)
+                next_pos = min(len(bounded_html), match.end() + 1800)
                 for later in matches[idx + 1 :]:
                     if later.group(1).strip() != slug:
                         next_pos = later.start()
                         break
-                snippet = _clean_text(html_body[match.end() : next_pos])
+                snippet = _clean_text(bounded_html[match.end() : next_pos])
                 title = (
                     anchor_title
                     if anchor_title and not _is_generic_cta(anchor_title)
@@ -231,18 +252,20 @@ class WorkanaAdapter:
                 )
 
         if not items and text_body:
-            plain_matches = list(_PLAIN_JOB_RE.finditer(text_body))
+            bounded_text = text_body[:MAX_EMAIL_BODY_CHARS]
+            plain_matches = list(_PLAIN_JOB_RE.finditer(bounded_text))
             for idx, match in enumerate(plain_matches):
                 slug = match.group(1).strip()
                 if slug in items:
                     continue
-                start_ctx = max(0, match.start() - 250)
+                prev_end = plain_matches[idx - 1].end() if idx > 0 else 0
+                start_ctx = max(prev_end, match.start() - 250)
                 end_ctx = (
                     plain_matches[idx + 1].start()
                     if idx + 1 < len(plain_matches)
-                    else min(len(text_body), match.end() + 1200)
+                    else min(len(bounded_text), match.end() + 1200)
                 )
-                snippet = " ".join(text_body[start_ctx:end_ctx].split())
+                snippet = " ".join(bounded_text[start_ctx:end_ctx].split())
                 title = _clean_subject(subject) or slug.replace("-", " ").title()
                 items[slug] = self._build_opportunity(
                     slug=slug,

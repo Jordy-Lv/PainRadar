@@ -143,7 +143,10 @@ def build_sales_report(
         if status in SALES_SENT_STATUSES:
             proposals_sent += 1
             vert_sent[vertical] += 1
-        if status in SALES_REPLY_STATUSES:
+        has_reply_milestone = bool(
+            opp.outcome and opp.outcome.notes and "[replied]" in opp.outcome.notes
+        )
+        if status in SALES_REPLY_STATUSES or has_reply_milestone:
             client_replies += 1
             vert_replies[vertical] += 1
         if status == OutcomeStatus.WON:
@@ -365,6 +368,14 @@ def update_opportunity_outcome(
         opp.outcome = outcome
         session.add(outcome)
     else:
+        prev_status = OutcomeStatus(outcome.status)
+        if (
+            prev_status == OutcomeStatus.REPLIED
+            and status == OutcomeStatus.LOST
+            and "[replied]" not in (outcome.notes or "")
+        ):
+            base_notes = (notes if notes is not None else outcome.notes) or ""
+            notes = f"[replied] {base_notes}".strip()
         outcome.status = status
         if outcome.acted_at is None:
             outcome.acted_at = ref_now
@@ -383,8 +394,10 @@ def _fetch_window_opportunities(
     days: int,
     now: datetime | None,
 ) -> list[Opportunity]:
+    if days < 1:
+        raise ValueError("La ventana `days` debe ser >= 1")
     ref_now = now or datetime.now(tz=UTC)
-    since = ref_now - timedelta(days=max(1, days))
+    since = ref_now - timedelta(days=days)
     stmt = (
         select(Opportunity)
         .options(

@@ -26,6 +26,7 @@ CONTRIB_CHAT = "9002"
 def _tg_settings() -> Settings:
     return Settings(
         _env_file=None,  # type: ignore[call-arg]
+        mode="live",
         anthropic_api_key="sk-ant-test",
         telegram_sales_bot_token=SALES_TOKEN,
         telegram_sales_chat_id=SALES_CHAT,
@@ -246,3 +247,60 @@ def test_formato_telegram_respeta_limite_tras_escapar_html(session: Session) -> 
 
     assert len(msg) <= MAX_TELEGRAM_TEXT
     assert msg.endswith("</pre>")
+
+
+@respx.mock
+async def test_callback_aislado_por_carril_y_protege_estado_posterior(
+    session: Session,
+) -> None:
+    opp_c, _ = _create_ready_opp(session, Track.CONTRIB)
+    opp_s, _ = _create_ready_opp(session, Track.SALES)
+    opp_s.outcome.status = OutcomeStatus.WON  # type: ignore[union-attr]
+    session.commit()
+
+    respx.post(f"https://api.telegram.org/bot{SALES_TOKEN}/answerCallbackQuery").mock(
+        return_value=httpx.Response(200, json={"ok": True, "result": True})
+    )
+    notifier = TelegramNotifier(settings=_tg_settings())
+
+    # 1) Un botón del chat SALES intentando tocar una oportunidad CONTRIB debe rechazarse.
+    cross = await notifier.handle_callback_query(
+        session,
+        Track.SALES,
+        {
+            "id": "cb-cross",
+            "data": f"act:applied:{opp_c.id}",
+            "message": {"message_id": 11, "chat": {"id": int(SALES_CHAT)}},
+        },
+        now=NOW,
+    )
+    assert cross is False
+    assert opp_c.outcome is not None and opp_c.outcome.status == OutcomeStatus.NEW
+
+    # 2) Un botón antiguo `applied` no debe pisar un estado posterior `WON`.
+    stale_btn = await notifier.handle_callback_query(
+        session,
+        Track.SALES,
+        {
+            "id": "cb-old",
+            "data": f"act:applied:{opp_s.id}",
+            "message": {"message_id": 12, "chat": {"id": int(SALES_CHAT)}},
+        },
+        now=NOW,
+    )
+    await notifier.aclose()
+    assert stale_btn is True
+    assert opp_s.outcome is not None and opp_s.outcome.status == OutcomeStatus.WON
+
+
+@respx.mock
+async def test_send_html_message_divide_reportes_largos() -> None:
+    route = respx.post(f"https://api.telegram.org/bot{SALES_TOKEN}/sendMessage").mock(
+        return_value=httpx.Response(200, json=load_fixture("telegram_send_message"))
+    )
+    notifier = TelegramNotifier(settings=_tg_settings())
+    long_report = "\n".join(f"• <b>v{i}</b>: datos de muestra largos" * 3 for i in range(60))
+    await notifier.send_html_message(Track.SALES, long_report)
+    await notifier.aclose()
+
+    assert route.call_count >= 2

@@ -143,6 +143,7 @@ async def test_modo_live_ejecuta_pipeline_completo_y_reanuda_por_etapas(
 def test_scheduler_programa_solo_lo_configurado(profiles: Profiles) -> None:
     cfg = Settings(
         _env_file=None,  # type: ignore[call-arg]
+        mode="live",
         github_token="ghp_ok",
         telegram_contrib_bot_token="222:contrib",
         telegram_contrib_chat_id="9002",

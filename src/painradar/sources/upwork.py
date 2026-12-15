@@ -33,12 +33,11 @@ GRAPHQL_PATH = "/graphql"
 TOKEN_URL = "https://www.upwork.com/api/v3/oauth2/token"
 
 JOB_SEARCH_QUERY = """
-query MarketplaceJobs($filter: MarketplaceJobFilter, $pagination: Pagination) {
+query MarketplaceJobs($filter: MarketplaceJobPostingsSearchFilter) {
   marketplaceJobPostingsSearch(
     marketPlaceJobFilter: $filter
     searchType: USER_JOBS_SEARCH
     sortAttributes: [{ field: RECENCY }]
-    pagination: $pagination
   ) {
     edges {
       node {
@@ -175,10 +174,12 @@ class UpworkAdapter(HttpSourceAdapter):
 
         await self._ensure_token()
         search_expr = self._build_search_expression()
-        variables: dict[str, Any] = {
-            "filter": {"searchExpression_eq": search_expr} if search_expr else {},
-            "pagination": {"first": min(50, max(1, limit))},
+        filter_vars: dict[str, Any] = {
+            "pagination_eq": {"first": min(50, max(1, limit))},
         }
+        if search_expr:
+            filter_vars["searchExpression_eq"] = search_expr
+        variables: dict[str, Any] = {"filter": filter_vars}
         payload = await self._post_graphql(JOB_SEARCH_QUERY, variables)
 
         edges = (
@@ -269,7 +270,8 @@ class UpworkAdapter(HttpSourceAdapter):
                     f"{self.name}: respuesta GraphQL no es JSON válido"
                 ) from exc
 
-            if data.get("errors") and not data.get("data"):
+            search_result = (data.get("data") or {}).get("marketplaceJobPostingsSearch")
+            if data.get("errors") and not search_result:
                 raise SourceError(f"{self.name}: GraphQL errors — {data['errors']}")
             return data
 

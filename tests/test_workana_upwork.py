@@ -26,7 +26,17 @@ def test_catalogo_incluye_las_seis_fuentes() -> None:
     }
 
 
-def test_workana_y_upwork_sin_credenciales_no_configuradas() -> None:
+def test_workana_y_upwork_sin_credenciales_no_configuradas(monkeypatch) -> None:
+    for var in (
+        "IMAP_HOST",
+        "IMAP_USER",
+        "IMAP_PASSWORD",
+        "UPWORK_CLIENT_ID",
+        "UPWORK_CLIENT_SECRET",
+        "UPWORK_ACCESS_TOKEN",
+        "UPWORK_REFRESH_TOKEN",
+    ):
+        monkeypatch.delenv(var, raising=False)
     empty = Settings(_env_file=None)  # type: ignore[call-arg]
     assert WorkanaAdapter(settings=empty).is_configured() is False
     assert UpworkAdapter(settings=empty).is_configured() is False
@@ -77,8 +87,10 @@ async def test_workana_parsea_correo_multiproyecto_y_deduplica(
 
 @respx.mock
 async def test_upwork_intercambia_oauth_y_normaliza_fijo_y_horario(
-    session: Session, profiles: Profiles
+    session: Session, profiles: Profiles, monkeypatch
 ) -> None:
+    monkeypatch.delenv("UPWORK_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("UPWORK_REFRESH_TOKEN", raising=False)
     token_route = respx.post(TOKEN_URL).mock(
         return_value=httpx.Response(
             200, json={"access_token": "upw-tok-1", "expires_in": 3600}
@@ -170,3 +182,29 @@ def test_workana_parsea_numeros_mixtos_y_presupuesto_unico() -> None:
     assert _parse_number("1,250.50") == 1250.5
     assert _parse_number("1.250,50") == 1250.5
     assert _parse_budget("Presupuesto: USD 500 para MVP") == (500.0, 500.0, False)
+
+
+@respx.mock
+async def test_upwork_rechaza_errors_con_search_null(profiles: Profiles) -> None:
+    import pytest
+
+    from painradar.sources.base import SourceError
+
+    respx.post(f"https://api.upwork.com{GRAPHQL_PATH}").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {"marketplaceJobPostingsSearch": None},
+                "errors": [{"message": "validation error"}],
+            },
+        )
+    )
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        upwork_access_token="upw-tok",
+        database_url="sqlite://",
+    )
+    adapter = UpworkAdapter(settings=cfg, profiles=profiles)
+    with pytest.raises(SourceError, match="GraphQL errors"):
+        await adapter.fetch(limit=5)
+    await adapter.aclose()

@@ -9,11 +9,14 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import inspect, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session
 
 from painradar.config import Profiles, Settings, get_profiles, get_settings
@@ -24,6 +27,7 @@ from painradar.sources import ADAPTERS, DEFAULT_POLL_INTERVALS, SourceAdapter, b
 log = get_logger(__name__)
 
 REQUIRED_TABLES = ("source", "opportunity", "assessment", "draft", "outcome")
+_BACKUP_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -55,13 +59,16 @@ class BackupResult:
 
 def sqlite_file_path_from_url(database_url: str) -> Path | None:
     """Devuelve la ruta de archivo si `database_url` es SQLite en disco, o `None`."""
-    prefix = "sqlite:///"
-    if not database_url.startswith(prefix):
+    try:
+        parsed = make_url(database_url)
+    except ArgumentError:
         return None
-    raw = database_url[len(prefix) :].split("?", 1)[0].strip()
-    if not raw or raw == ":memory:":
+    if parsed.get_backend_name() != "sqlite":
         return None
-    return Path(raw)
+    db = (parsed.database or "").strip()
+    if not db or db == ":memory:":
+        return None
+    return Path(db)
 
 
 def check_health(
@@ -151,10 +158,12 @@ def check_health(
         max_allowed = float(poll_s) * max(1.0, factor)
 
         if row is None or row.last_success_at is None:
-            # Si ya intentó correr y falló sin tener nunca éxito, o no ha corrido aún.
+            # Medimos la gracia desde `created_at` (no `last_fetch_at`, que se reinicia
+            # en cada fallo repetido) para detectar fuentes que fallan desde el día 1.
             if row is not None and row.last_fetch_at is not None:
-                fetch_age = (ref_now - _as_utc(row.last_fetch_at)).total_seconds()
-                if fetch_age > max_allowed:
+                anchor = row.created_at if row.created_at is not None else row.last_fetch_at
+                no_success_age = (ref_now - _as_utc(anchor)).total_seconds()
+                if no_success_age > max_allowed:
                     stale_names.append(name)
                     source_states.append(
                         SourceHealth(
@@ -163,7 +172,7 @@ def check_health(
                             enabled=True,
                             status="stale",
                             last_success_at=None,
-                            age_seconds=round(fetch_age, 1),
+                            age_seconds=round(no_success_age, 1),
                             max_allowed_seconds=max_allowed,
                         )
                     )
@@ -239,45 +248,47 @@ def backup_sqlite(
     dest_dir = output_dir or cfg.backup_dir
     dest_dir.mkdir(parents=True, exist_ok=True)
     keep = max(1, retain if retain is not None else cfg.backup_retain_count)
-    ref_now = now or datetime.now(tz=UTC)
 
-    stamp = ref_now.strftime("%Y%m%d-%H%M%S-%f")
-    final_path = dest_dir / f"painradar-{stamp}.db"
-    tmp_path = dest_dir / f".painradar-{stamp}.db.tmp"
+    with _BACKUP_LOCK:
+        ref_now = now or datetime.now(tz=UTC)
+        stamp = ref_now.strftime("%Y%m%d-%H%M%S-%f")
+        final_path = dest_dir / f"painradar-{stamp}.db"
+        tmp_path = dest_dir / f".painradar-{stamp}.db.tmp"
 
-    src_conn: sqlite3.Connection | None = None
-    dst_conn: sqlite3.Connection | None = None
-    try:
-        src_uri = f"{src_path.resolve().as_uri()}?mode=ro"
-        src_conn = sqlite3.connect(src_uri, uri=True, timeout=30.0)
-        dst_conn = sqlite3.connect(tmp_path, timeout=30.0)
-        src_conn.backup(dst_conn)
-        dst_conn.commit()
-    except Exception:
-        if dst_conn is not None:
+        src_conn: sqlite3.Connection | None = None
+        dst_conn: sqlite3.Connection | None = None
+        try:
+            src_uri = f"{src_path.resolve().as_uri()}?mode=ro"
+            src_conn = sqlite3.connect(src_uri, uri=True, timeout=30.0)
+            dst_conn = sqlite3.connect(tmp_path, timeout=30.0)
+            src_conn.backup(dst_conn)
+            dst_conn.commit()
             dst_conn.close()
             dst_conn = None
-        tmp_path.unlink(missing_ok=True)
-        raise
-    finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
             src_conn.close()
+            src_conn = None
+            tmp_path.replace(final_path)
+            size_bytes = final_path.stat().st_size
+        except Exception:
+            if dst_conn is not None:
+                dst_conn.close()
+                dst_conn = None
+            if src_conn is not None:
+                src_conn.close()
+                src_conn = None
+            tmp_path.unlink(missing_ok=True)
+            raise
 
-    tmp_path.replace(final_path)
+        backups = sorted(
+            dest_dir.glob("painradar-*.db"),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        pruned = 0
+        for old_file in backups[keep:]:
+            old_file.unlink(missing_ok=True)
+            pruned += 1
 
-    backups = sorted(
-        dest_dir.glob("painradar-*.db"),
-        key=lambda p: p.name,
-        reverse=True,
-    )
-    pruned = 0
-    for old_file in backups[keep:]:
-        old_file.unlink(missing_ok=True)
-        pruned += 1
-
-    size_bytes = final_path.stat().st_size
     log.info(
         "ops.backup_ok",
         path=str(final_path),

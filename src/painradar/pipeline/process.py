@@ -60,8 +60,12 @@ def select_pending_opportunities(
     track: Track | None = None,
     limit: int = 50,
 ) -> list[Opportunity]:
-    """Oportunidades aún en estado `new` (o sin fila `outcome` por legado)."""
-    stmt = (
+    """Oportunidades aún en estado `new` (o sin fila `outcome` por legado).
+
+    Si `track` es `None`, reparte el cupo entre ambos carriles para evitar que
+    un carril bloqueado (p. ej. `sales` sin bot) deje al otro sin procesar.
+    """
+    base = (
         select(Opportunity)
         .options(
             selectinload(Opportunity.assessment),
@@ -71,11 +75,32 @@ def select_pending_opportunities(
         .outerjoin(Outcome, Outcome.opportunity_id == Opportunity.id)
         .where(or_(Outcome.id.is_(None), Outcome.status == OutcomeStatus.NEW))
         .order_by(Opportunity.published_at.desc(), Opportunity.id.desc())
-        .limit(limit)
     )
     if track is not None:
-        stmt = stmt.where(Opportunity.track == track)
-    return list(session.execute(stmt).scalars().all())
+        return list(
+            session.execute(base.where(Opportunity.track == track).limit(limit))
+            .scalars()
+            .all()
+        )
+
+    per_track = max(1, (limit + 1) // 2)
+    sales_rows = list(
+        session.execute(base.where(Opportunity.track == Track.SALES).limit(per_track))
+        .scalars()
+        .all()
+    )
+    contrib_rows = list(
+        session.execute(base.where(Opportunity.track == Track.CONTRIB).limit(per_track))
+        .scalars()
+        .all()
+    )
+    merged: list[Opportunity] = []
+    for i in range(max(len(sales_rows), len(contrib_rows))):
+        if i < len(sales_rows):
+            merged.append(sales_rows[i])
+        if i < len(contrib_rows):
+            merged.append(contrib_rows[i])
+    return merged[:limit]
 
 
 async def process_pending_opportunities(
@@ -109,6 +134,10 @@ async def process_pending_opportunities(
     try:
         pending = select_pending_opportunities(session, track=track, limit=limit)
         for opp in pending:
+            if not dry_run:
+                session.refresh(opp, ["outcome"])
+                if opp.outcome is not None and opp.outcome.status != OutcomeStatus.NEW:
+                    continue
             await _process_single(
                 session,
                 opp,

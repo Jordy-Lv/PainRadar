@@ -11,12 +11,13 @@ Ninguno publica nada: solo persisten filas versionadas (`revision`) en `draft`.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy.orm import Session
 
-from painradar.ai.client import AnthropicClient, LLMCallResult
+from painradar.ai.client import AIError, AnthropicClient, LLMCallResult
 from painradar.config import Profiles, Vertical, get_profiles
 from painradar.logging_setup import get_logger
 from painradar.models import Draft, Opportunity
@@ -78,6 +79,17 @@ class ProposalWriter:
         )
 
 
+_CONTRIB_PITCH_RE = re.compile(
+    r"\b(?:"
+    r"soy\s+freelancer|i\s+am\s+a\s+freelancer|hire\s+me|contrata\s+mis\s+servicios|"
+    r"escr[ií]beme\s+(?:por\s+privado|al\s+dm)|dm\s+me|send\s+me\s+a\s+dm|"
+    r"my\s+(?:hourly\s+)?rate|mi\s+tarifa|presupuesto|whatsapp|telegram\.me|t\.me/|"
+    r"fiverr\.com|upwork\.com|freelancer\.com|workana\.com|calendly\.com"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 class ReplyWriter:
     """Redacta respuestas técnicas abiertas para `Track.CONTRIB`."""
 
@@ -115,13 +127,18 @@ class ReplyWriter:
             '- "suggested_rate": null'
         )
         user = _build_writer_user_prompt(opportunity, previous_body=previous_body)
-        return await self.ai_client.complete_json(
+        call = await self.ai_client.complete_json(
             system=system,
             user=user,
             schema=DraftOutput,
             max_tokens=900,
             temperature=0.35 if previous_body else 0.2,
         )
+        if _CONTRIB_PITCH_RE.search(call.parsed.body):
+            raise AIError(
+                "ReplyWriter generó contenido promocional prohibido en carril contrib"
+            )
+        return call
 
 
 async def write_draft_for_opportunity(

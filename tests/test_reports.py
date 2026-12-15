@@ -200,6 +200,36 @@ def test_reporte_ventas_convierte_divisas_a_usd(
     assert by_v["datos"].avg_fixed_budget == 12.0
 
 
+def test_reporte_conserva_reply_al_pasar_a_lost(
+    session: Session, profiles: Profiles
+) -> None:
+    src = Source(
+        name="freelancer",
+        track=Track.SALES,
+        enabled=True,
+        poll_interval_seconds=180,
+        config_json={},
+    )
+    session.add(src)
+    session.flush()
+
+    opp = _seed_opp(
+        session,
+        src,
+        ext_id="rep-lost-1",
+        title="Proyecto PostgreSQL",
+        status=OutcomeStatus.APPLIED,
+        vertical="datos",
+    )
+    update_opportunity_outcome(session, opp.id, OutcomeStatus.REPLIED, now=NOW)
+    update_opportunity_outcome(session, opp.id, OutcomeStatus.LOST, notes="Eligió otro", now=NOW)
+
+    rep = build_sales_report(session, days=7, profiles=profiles, now=NOW)
+    assert rep.proposals_sent == 1
+    assert rep.client_replies == 1
+    assert rep.response_rate == 1.0
+
+
 @respx.mock
 async def test_reporte_contrib_rastro_publico_y_envio_dos_bots(
     session: Session, profiles: Profiles

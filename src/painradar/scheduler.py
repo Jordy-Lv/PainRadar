@@ -87,7 +87,7 @@ async def poll_source_job(
         await adapter.aclose()
 
     proc_stats: ProcessStats | None = None
-    if settings.mode == "live" and ingest_res.ok and ingest_res.new > 0:
+    if settings.mode == "live" and ingest_res.ok:
         lock = track_locks.get(adapter.track) if track_locks else None
         if lock is not None:
             async with lock:
@@ -116,6 +116,17 @@ async def poll_source_job(
                 )
 
     return ingest_res, proc_stats
+
+
+def _merge_stats(target: ProcessStats, part: ProcessStats) -> None:
+    target.evaluated += part.evaluated
+    target.passed_rules += part.passed_rules
+    target.discarded_rules += part.discarded_rules
+    target.classified += part.classified
+    target.discarded_ai += part.discarded_ai
+    target.drafted += part.drafted
+    target.notified += part.notified
+    target.errors += part.errors
 
 
 async def poll_telegram_callbacks_job(
@@ -203,8 +214,10 @@ async def run_once(
     repo_cache = GithubRepoCache(settings=cfg)
     ai_client = AnthropicClient(settings=cfg)
     notifier = TelegramNotifier(settings=cfg)
+    track_locks = {Track.SALES: asyncio.Lock(), Track.CONTRIB: asyncio.Lock()}
 
     try:
+        agg_stats = ProcessStats() if cfg.mode == "live" else None
         for name in sorted(ADAPTERS):
             adapter = _make_adapter(name, settings=cfg, profiles=prof)
             configured = adapter.is_configured()
@@ -213,21 +226,28 @@ async def run_once(
                 log.info("scheduler.fuente_omitida", source=name, motivo="no configurada")
                 continue
 
-            ingest_res, _ = await poll_source_job(
-                name,
-                settings=cfg,
-                profiles=prof,
-                session_scope_fn=session_scope_fn,
-                repo_cache=repo_cache,
-                ai_client=ai_client,
-                notifier=notifier,
-                limit=limit,
-            )
-            summary.ingested.append(ingest_res)
+            try:
+                ingest_res, src_stats = await poll_source_job(
+                    name,
+                    settings=cfg,
+                    profiles=prof,
+                    session_scope_fn=session_scope_fn,
+                    repo_cache=repo_cache,
+                    ai_client=ai_client,
+                    notifier=notifier,
+                    track_locks=track_locks,
+                    limit=limit,
+                )
+                summary.ingested.append(ingest_res)
+                if agg_stats is not None and src_stats is not None:
+                    _merge_stats(agg_stats, src_stats)
+            except Exception as exc:
+                log.error("scheduler.fuente_error", source=name, error=str(exc))
+                summary.ingested.append(IngestResult(source=name, error=str(exc)))
 
         if cfg.mode == "live":
             with session_scope_fn() as session:
-                summary.processed = await process_pending_opportunities(
+                tail_stats = await process_pending_opportunities(
                     session,
                     settings=cfg,
                     profiles=prof,
@@ -236,6 +256,9 @@ async def run_once(
                     notifier=notifier,
                     limit=limit,
                 )
+            if agg_stats is not None:
+                _merge_stats(agg_stats, tail_stats)
+                summary.processed = agg_stats
 
             summary.callbacks_handled = await poll_telegram_callbacks_job(
                 notifier=notifier,
@@ -243,6 +266,12 @@ async def run_once(
                 ai_client=ai_client,
                 profiles=prof,
             )
+            for tr in (Track.SALES, Track.CONTRIB):
+                if notifier.is_configured(tr):
+                    try:
+                        await notifier.acknowledge_offset(tr)
+                    except TelegramError as exc:
+                        log.warning("scheduler.ack_error", track=str(tr), error=str(exc))
     finally:
         await repo_cache.aclose()
         await ai_client.aclose()
@@ -296,24 +325,25 @@ def build_scheduler(
         log.info("scheduler.fuente_programada", source=name, interval_s=interval)
 
     if any(notifier.is_configured(t) for t in (Track.SALES, Track.CONTRIB)):
-        scheduler.add_job(
-            poll_telegram_callbacks_job,
-            trigger="interval",
-            seconds=max(2, settings.telegram_poll_seconds),
-            id="telegram:callbacks",
-            kwargs={
-                "notifier": notifier,
-                "session_scope_fn": session_scope_fn,
-                "ai_client": ai_client,
-                "profiles": profiles,
-            },
-            max_instances=1,
-            coalesce=True,
-        )
-        log.info(
-            "scheduler.telegram_programado",
-            interval_s=max(2, settings.telegram_poll_seconds),
-        )
+        if settings.mode == "live":
+            scheduler.add_job(
+                poll_telegram_callbacks_job,
+                trigger="interval",
+                seconds=max(2, settings.telegram_poll_seconds),
+                id="telegram:callbacks",
+                kwargs={
+                    "notifier": notifier,
+                    "session_scope_fn": session_scope_fn,
+                    "ai_client": ai_client,
+                    "profiles": profiles,
+                },
+                max_instances=1,
+                coalesce=True,
+            )
+            log.info(
+                "scheduler.telegram_programado",
+                interval_s=max(2, settings.telegram_poll_seconds),
+            )
 
         if settings.weekly_report_enabled:
             scheduler.add_job(
@@ -400,6 +430,21 @@ async def run_forever(
                 )
             except Exception as exc:
                 log.error("scheduler.inicio_fuente_error", source=name, error=str(exc))
+
+        if cfg.mode == "live":
+            try:
+                with session_scope() as session:
+                    await process_pending_opportunities(
+                        session,
+                        settings=cfg,
+                        profiles=prof,
+                        repo_cache=repo_cache,
+                        ai_client=ai_client,
+                        notifier=notifier,
+                        limit=limit,
+                    )
+            except Exception as exc:
+                log.error("scheduler.inicio_procesado_error", error=str(exc))
 
         scheduler.start()
         log.info("scheduler.iniciado", mode=cfg.mode, jobs=len(scheduler.get_jobs()))

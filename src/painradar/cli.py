@@ -230,6 +230,9 @@ def report_cmd(
     ] = False,
 ) -> None:
     """Muestra el reporte de rendimiento por carril y vertical (y opcionalmente lo envía)."""
+    if days < 1:
+        console.print("[red]La ventana --days debe ser mayor o igual a 1.[/red]")
+        raise typer.Exit(code=1)
     try:
         wanted_track = Track(track) if track else None
     except ValueError as exc:

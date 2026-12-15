@@ -76,7 +76,9 @@ def _seed_opportunity(
 
 
 async def test_cliente_sin_api_key_lanza_ai_not_configured() -> None:
-    client = AnthropicClient(settings=Settings(_env_file=None))  # type: ignore[call-arg]
+    client = AnthropicClient(
+        settings=Settings(_env_file=None, anthropic_api_key=None)  # type: ignore[call-arg]
+    )
     assert client.is_configured() is False
     with pytest.raises(AINotConfigured):
         await client.complete_json(
@@ -227,3 +229,50 @@ async def test_writers_crean_borrador_y_versionan_regeneracion(
     assert d_reply.revision == 1
     assert d_reply.suggested_rate is None
     assert "numpy_nullable" in d_reply.body
+
+
+@respx.mock
+async def test_reply_writer_rechaza_pitch_comercial_y_espacios(
+    session: Session, profiles: Profiles
+) -> None:
+    from painradar.ai import AIError
+
+    pitch_payload = {
+        "model": "claude-haiku-4-5-20251001",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    '{"body": "Soy freelancer experto, escríbeme por privado en '
+                    'https://upwork.com para ayudarte.", "angle": "pitch", "suggested_rate": null}'
+                ),
+            }
+        ],
+        "usage": {"input_tokens": 100, "output_tokens": 40},
+    }
+    blank_payload = {
+        "model": "claude-haiku-4-5-20251001",
+        "content": [
+            {
+                "type": "text",
+                "text": '{"body": "               ", "angle": "vacio", "suggested_rate": null}',
+            }
+        ],
+        "usage": {"input_tokens": 100, "output_tokens": 20},
+    }
+    respx.post(MESSAGES_URL).mock(
+        side_effect=[
+            httpx.Response(200, json=pitch_payload),
+            httpx.Response(200, json=blank_payload),
+        ]
+    )
+
+    opp_contrib = _seed_opportunity(session, track=Track.CONTRIB)
+    ai = AnthropicClient(settings=_ai_settings())
+
+    with pytest.raises(AIError, match="promocional"):
+        await write_draft_for_opportunity(session, opp_contrib, ai, profiles=profiles)
+
+    with pytest.raises(AIError):
+        await write_draft_for_opportunity(session, opp_contrib, ai, profiles=profiles)
+    await ai.aclose()

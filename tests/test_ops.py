@@ -31,6 +31,9 @@ def test_sqlite_file_path_from_url() -> None:
     parsed = sqlite_file_path_from_url("sqlite:///data/painradar.db")
     assert parsed is not None
     assert parsed.as_posix() == "data/painradar.db"
+    parsed_drv = sqlite_file_path_from_url("sqlite+pysqlite:///data/painradar.db")
+    assert parsed_drv is not None
+    assert parsed_drv.as_posix() == "data/painradar.db"
 
 
 def test_health_sano_arranque_inicial_y_fuente_estancada(
@@ -153,7 +156,7 @@ def test_backup_sqlite_wal_integro_y_rotacion(tmp_path: Any) -> None:
     assert count == (1,)
 
 
-def test_health_detecta_fuente_que_fallo_desde_el_primer_intento(
+def test_health_detecta_fuente_que_fallo_repetidamente_desde_el_primer_intento(
     session: Session, profiles: Profiles
 ) -> None:
     cfg = Settings(
@@ -166,10 +169,11 @@ def test_health_detecta_fuente_que_fallo_desde_el_primer_intento(
         track=Track.CONTRIB,
         enabled=True,
         poll_interval_seconds=600,
-        last_fetch_at=NOW - timedelta(minutes=45),
+        last_fetch_at=NOW - timedelta(minutes=3),  # intentó hace poco y volvió a fallar
         last_success_at=None,
         config_json={},
     )
+    src.created_at = NOW - timedelta(minutes=45)
     session.add(src)
     session.flush()
 

@@ -143,22 +143,23 @@ class RuleFilter:
 
         tags_text = " ".join(opportunity.tags_json or [])
         haystack = f"{opportunity.title} {opportunity.description} {tags_text}".lower()
-
-        for kw in veto_list:
-            if kw.lower() in haystack:
-                return RuleDecision(passed=False, reason=f"keyword de veto: {kw}")
-
-        age_rejection = self.check_age(opportunity, now=ref_now)
-        if age_rejection is not None:
-            return age_rejection
-
         matched = self.profiles.match_vertical(
             opportunity.title, opportunity.description, tags_text
         )
+        vertical_id = matched.id if matched else None
+
+        for kw in veto_list:
+            if kw.lower() in haystack:
+                return RuleDecision(
+                    passed=False, vertical=vertical_id, reason=f"keyword de veto: {kw}"
+                )
+
+        age_rejection = self.check_age(opportunity, now=ref_now, vertical=vertical_id)
+        if age_rejection is not None:
+            return age_rejection
+
         if self.profiles.verticales and matched is None:
             return RuleDecision(passed=False, reason="sin coincidencia con ningún vertical")
-
-        vertical_id = matched.id if matched else None
 
         if track == Track.SALES:
             min_rate = matched.tarifa_min_usd if matched else None
@@ -166,7 +167,11 @@ class RuleFilter:
         return await self._evaluate_contrib(opportunity, vertical_id, now=ref_now)
 
     def check_age(
-        self, opportunity: Opportunity, *, now: datetime | None = None
+        self,
+        opportunity: Opportunity,
+        *,
+        now: datetime | None = None,
+        vertical: str | None = None,
     ) -> RuleDecision | None:
         """Regla de antigüedad aislada: `None` si sigue en ventana, rechazo si no.
 
@@ -184,6 +189,7 @@ class RuleFilter:
         if age_hours > max_age_hours:
             return RuleDecision(
                 passed=False,
+                vertical=vertical,
                 reason=f"antigüedad ({age_hours:.1f}h) > máximo ({max_age_hours:g}h)",
             )
         return None

@@ -117,24 +117,42 @@ class TelegramNotifier:
         return body.get("result")
 
     async def send_html_message(self, track: Track, html_text: str) -> int:
-        """Envía un mensaje HTML arbitrario (p. ej. reporte semanal) al bot del carril."""
+        """Envía mensajes HTML (p. ej. reporte semanal), dividiendo si exceden el límite."""
         _, chat_id = self.credentials_for(track)
         if not self.is_configured(track) or not chat_id:
             raise TelegramNotConfigured(
                 f"Faltan credenciales de Telegram para el carril {track}"
             )
-        safe_text = _truncate_html_lines(html_text, MAX_TELEGRAM_TEXT)
-        result = await self._api_call(
+        last_msg_id = 0
+        for chunk in _split_html_chunks(html_text, MAX_TELEGRAM_TEXT):
+            result = await self._api_call(
+                track,
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": chunk,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+            )
+            if isinstance(result, dict):
+                last_msg_id = int(result.get("message_id", 0))
+        return last_msg_id
+
+    async def acknowledge_offset(self, track: Track) -> None:
+        """Confirma ante Telegram el último `update_id` procesado (útil en `run --once`)."""
+        if track not in self._offsets or not self.is_configured(track):
+            return
+        await self._api_call(
             track,
-            "sendMessage",
+            "getUpdates",
             {
-                "chat_id": chat_id,
-                "text": safe_text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
+                "offset": self._offsets[track],
+                "timeout": 0,
+                "limit": 1,
+                "allowed_updates": ["callback_query"],
             },
         )
-        return int(result.get("message_id", 0)) if isinstance(result, dict) else 0
 
     async def notify_opportunity(
         self,
@@ -153,6 +171,17 @@ class TelegramNotifier:
             )
 
         ref_now = now or datetime.now(tz=UTC)
+        if (
+            opportunity.outcome is not None
+            and opportunity.outcome.status != OutcomeStatus.NEW
+        ):
+            log.info(
+                "telegram.ya_notificada",
+                opportunity_id=opportunity.id,
+                status=str(opportunity.outcome.status),
+            )
+            return 0
+
         text = format_opportunity_message(opportunity, draft)
         keyboard = build_inline_keyboard(opportunity)
 
@@ -284,6 +313,14 @@ class TelegramNotifier:
             )
 
         if len(parts) == 2 and parts[0] == "regen":
+            if self.settings.mode != "live":
+                await self._answer_callback_safe(
+                    track,
+                    callback_id,
+                    "Regeneración deshabilitada en modo discovery",
+                    show_alert=True,
+                )
+                return False
             message_id = message.get("message_id")
             return await self._handle_regen_callback(
                 session,
@@ -314,10 +351,29 @@ class TelegramNotifier:
             "discarded": OutcomeStatus.DISCARDED,
         }
         new_status = allowed.get(action)
-        opportunity = _find_opportunity(session, opp_id_raw)
+        opportunity = _find_opportunity(session, opp_id_raw, track)
         if new_status is None or opportunity is None:
-            await self._answer_callback(track, callback_id, "Oportunidad no encontrada")
+            await self._answer_callback_safe(track, callback_id, "Oportunidad no encontrada")
             return False
+
+        later_statuses = {
+            OutcomeStatus.REPLIED,
+            OutcomeStatus.WON,
+            OutcomeStatus.LOST,
+            OutcomeStatus.ACCEPTED,
+            OutcomeStatus.IGNORED,
+        }
+        if (
+            opportunity.outcome is not None
+            and OutcomeStatus(opportunity.outcome.status) in later_statuses
+            and new_status in {OutcomeStatus.APPLIED, OutcomeStatus.ANSWERED}
+        ):
+            await self._answer_callback_safe(
+                track,
+                callback_id,
+                f"Ya tiene un estado posterior ({opportunity.outcome.status})",
+            )
+            return True
 
         if opportunity.outcome is None:
             opportunity.outcome = Outcome(
@@ -333,13 +389,13 @@ class TelegramNotifier:
         if new_status == OutcomeStatus.DISCARDED:
             opportunity.outcome.discard_reason = "descartado desde Telegram"
 
-        session.flush()
+        session.commit()
         labels = {
             OutcomeStatus.APPLIED: "✅ Marcada como postulada",
             OutcomeStatus.ANSWERED: "✅ Marcada como respondida",
             OutcomeStatus.DISCARDED: "❌ Descartada",
         }
-        await self._answer_callback(track, callback_id, labels[new_status])
+        await self._answer_callback_safe(track, callback_id, labels[new_status])
         return True
 
     async def _handle_client_callback(
@@ -350,9 +406,9 @@ class TelegramNotifier:
         callback_id: str,
         opp_id_raw: str,
     ) -> bool:
-        opportunity = _find_opportunity(session, opp_id_raw)
+        opportunity = _find_opportunity(session, opp_id_raw, track)
         if opportunity is None:
-            await self._answer_callback(track, callback_id, "Oportunidad no encontrada")
+            await self._answer_callback_safe(track, callback_id, "Oportunidad no encontrada")
             return False
 
         verified = (
@@ -397,13 +453,13 @@ class TelegramNotifier:
         ai_client: AnthropicClient | None,
         profiles: Profiles | None,
     ) -> bool:
-        opportunity = _find_opportunity(session, opp_id_raw)
+        opportunity = _find_opportunity(session, opp_id_raw, track)
         if opportunity is None:
-            await self._answer_callback(track, callback_id, "Oportunidad no encontrada")
+            await self._answer_callback_safe(track, callback_id, "Oportunidad no encontrada")
             return False
 
         if ai_client is None or not ai_client.is_configured():
-            await self._answer_callback(
+            await self._answer_callback_safe(
                 track, callback_id, "ANTHROPIC_API_KEY no configurada", show_alert=True
             )
             return False
@@ -420,7 +476,7 @@ class TelegramNotifier:
             session.commit()
         except AIError as exc:
             log.error("telegram.regen_error", opportunity_id=opportunity.id, error=str(exc))
-            await self._answer_callback(
+            await self._answer_callback_safe(
                 track, callback_id, "Fallo al regenerar borrador", show_alert=True
             )
             return False
@@ -439,10 +495,23 @@ class TelegramNotifier:
                 },
             )
 
-        await self._answer_callback(
+        await self._answer_callback_safe(
             track, callback_id, f"🔄 Borrador regenerado (rev {new_draft.revision})"
         )
         return True
+
+    async def _answer_callback_safe(
+        self,
+        track: Track,
+        callback_id: str,
+        text: str,
+        *,
+        show_alert: bool = False,
+    ) -> None:
+        try:
+            await self._answer_callback(track, callback_id, text, show_alert=show_alert)
+        except TelegramError as exc:
+            log.warning("telegram.answer_callback_error", track=str(track), error=str(exc))
 
     async def _answer_callback(
         self,
@@ -584,21 +653,29 @@ def _escape_fitting(raw_text: str, max_escaped_len: int) -> str:
     return best
 
 
-def _truncate_html_lines(html_text: str, max_len: int) -> str:
-    """Recorta por líneas completas para no partir etiquetas HTML abiertas."""
+def _split_html_chunks(html_text: str, max_len: int) -> list[str]:
+    """Divide un reporte HTML largo por líneas completas sin partir etiquetas."""
     if len(html_text) <= max_len:
-        return html_text
-    kept: list[str] = []
+        return [html_text]
+    chunks: list[str] = []
+    current: list[str] = []
     total = 0
     for line in html_text.splitlines():
-        add_len = len(line) + (1 if kept else 0)
-        if total + add_len > max_len:
-            break
-        kept.append(line)
-        total += add_len
-    if kept:
-        return "\n".join(kept)
-    return html.escape(html_text[:max_len])
+        add_len = len(line) + (1 if current else 0)
+        if current and total + add_len > max_len:
+            chunks.append("\n".join(current))
+            current = [line[:max_len]]
+            total = len(current[0])
+        elif len(line) > max_len:
+            chunks.append(html.escape(line[:max_len]))
+            current = []
+            total = 0
+        else:
+            current.append(line)
+            total += add_len
+    if current:
+        chunks.append("\n".join(current))
+    return chunks or [html.escape(html_text[:max_len])]
 
 
 def _format_budget(opportunity: Opportunity) -> str:
@@ -616,11 +693,14 @@ def _format_budget(opportunity: Opportunity) -> str:
     return f"{val:.0f} {cur}{unit}".strip() if val is not None else "sin presupuesto"
 
 
-def _find_opportunity(session: Session, opp_id_raw: str) -> Opportunity | None:
+def _find_opportunity(
+    session: Session, opp_id_raw: str, track: Track | None = None
+) -> Opportunity | None:
     try:
         opp_id = int(opp_id_raw)
     except ValueError:
         return None
-    return session.execute(
-        select(Opportunity).where(Opportunity.id == opp_id)
-    ).scalar_one_or_none()
+    stmt = select(Opportunity).where(Opportunity.id == opp_id)
+    if track is not None:
+        stmt = stmt.where(Opportunity.track == track)
+    return session.execute(stmt).scalar_one_or_none()
