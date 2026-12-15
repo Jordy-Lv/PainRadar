@@ -304,3 +304,147 @@ async def test_send_html_message_divide_reportes_largos() -> None:
     await notifier.aclose()
 
     assert route.call_count >= 2
+
+
+@respx.mock
+async def test_regen_con_edit_400_no_repite_ia_y_avanza_offset(
+    session: Session, profiles: Profiles
+) -> None:
+    from contextlib import contextmanager
+
+    opp_s, _ = _create_ready_opp(session, Track.SALES)
+    session.commit()
+
+    updates_route = respx.post(
+        f"https://api.telegram.org/bot{SALES_TOKEN}/getUpdates"
+    ).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 500,
+                            "callback_query": {
+                                "id": "cb-regen-400",
+                                "data": f"regen:{opp_s.id}",
+                                "message": {
+                                    "message_id": 77,
+                                    "chat": {"id": int(SALES_CHAT)},
+                                },
+                            },
+                        }
+                    ],
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 501,
+                            "callback_query": {
+                                "id": "cb-applied-after",
+                                "data": f"act:applied:{opp_s.id}",
+                                "message": {
+                                    "message_id": 77,
+                                    "chat": {"id": int(SALES_CHAT)},
+                                },
+                            },
+                        }
+                    ],
+                },
+            ),
+        ]
+    )
+    ai_route = respx.post("https://api.anthropic.com/v1/messages").mock(
+        return_value=httpx.Response(200, json=load_fixture("anthropic_draft_proposal"))
+    )
+    respx.post(f"https://api.telegram.org/bot{SALES_TOKEN}/editMessageText").mock(
+        return_value=httpx.Response(
+            400, json={"ok": False, "description": "Bad Request: message to edit not found"}
+        )
+    )
+    respx.post(f"https://api.telegram.org/bot{SALES_TOKEN}/answerCallbackQuery").mock(
+        side_effect=[
+            httpx.Response(200, json={"ok": True, "result": True}),
+            httpx.Response(
+                400, json={"ok": False, "description": "Bad Request: query is too old"}
+            ),
+        ]
+    )
+
+    @contextmanager
+    def _scope():  # type: ignore[no-untyped-def]
+        yield session
+        session.commit()
+
+    cfg = _tg_settings()
+    notifier = TelegramNotifier(settings=cfg)
+    ai = AnthropicClient(settings=cfg)
+
+    count1 = await notifier.poll_updates_once(
+        _scope, Track.SALES, ai_client=ai, profiles=profiles
+    )
+    count2 = await notifier.poll_updates_once(
+        _scope, Track.SALES, ai_client=ai, profiles=profiles
+    )
+    await notifier.aclose()
+    await ai.aclose()
+
+    assert count1 == 1
+    assert count2 == 1
+    assert ai_route.call_count == 1
+    assert len(opp_s.drafts) == 2
+    assert opp_s.outcome is not None and opp_s.outcome.status == OutcomeStatus.APPLIED
+    second_poll_body = json.loads(updates_route.calls[1].request.content)
+    assert second_poll_body["offset"] == 501
+    assert notifier._offsets[Track.SALES] == 502
+
+
+@respx.mock
+async def test_ver_cliente_con_query_expirada_no_atasca_el_bot(
+    session: Session,
+) -> None:
+    from contextlib import contextmanager
+
+    opp_s, _ = _create_ready_opp(session, Track.SALES)
+    session.commit()
+
+    respx.post(f"https://api.telegram.org/bot{SALES_TOKEN}/getUpdates").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "result": [
+                    {
+                        "update_id": 600,
+                        "callback_query": {
+                            "id": "cb-old-client",
+                            "data": f"client:{opp_s.id}",
+                            "message": {"message_id": 88, "chat": {"id": int(SALES_CHAT)}},
+                        },
+                    }
+                ],
+            },
+        )
+    )
+    respx.post(f"https://api.telegram.org/bot{SALES_TOKEN}/answerCallbackQuery").mock(
+        return_value=httpx.Response(
+            400, json={"ok": False, "description": "Bad Request: query is too old"}
+        )
+    )
+
+    @contextmanager
+    def _scope():  # type: ignore[no-untyped-def]
+        yield session
+        session.commit()
+
+    notifier = TelegramNotifier(settings=_tg_settings())
+    count = await notifier.poll_updates_once(_scope, Track.SALES)
+    await notifier.aclose()
+
+    assert count == 1
+    assert notifier._offsets[Track.SALES] == 601

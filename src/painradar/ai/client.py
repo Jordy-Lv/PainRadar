@@ -257,6 +257,12 @@ def _parse_retry_after(response: httpx.Response) -> float | None:
         return None
 
 
+MAX_RETRY_AFTER_SECONDS = 30.0
+
+
 async def _sleep_backoff(attempt: int, retry_after: float | None = None) -> None:
-    delay = retry_after if retry_after is not None else min(2**attempt, 15) + random.uniform(0, 0.5)
+    if retry_after is not None:
+        delay = min(max(0.0, retry_after), MAX_RETRY_AFTER_SECONDS)
+    else:
+        delay = min(2**attempt, 15) + random.uniform(0, 0.5)
     await asyncio.sleep(delay)

@@ -249,18 +249,26 @@ class TelegramNotifier:
             update_id = upd.get("update_id")
             cb = upd.get("callback_query")
             if isinstance(cb, dict):
-                with session_scope_fn() as session:
-                    handled = await self.handle_callback_query(
-                        session,
-                        track,
-                        cb,
-                        ai_client=ai_client,
-                        profiles=profiles,
+                try:
+                    with session_scope_fn() as session:
+                        handled = await self.handle_callback_query(
+                            session,
+                            track,
+                            cb,
+                            ai_client=ai_client,
+                            profiles=profiles,
+                        )
+                        if handled:
+                            processed += 1
+                except TelegramError as exc:
+                    log.warning(
+                        "telegram.callback_error",
+                        track=str(track),
+                        update_id=update_id,
+                        error=str(exc),
                     )
-                    if handled:
-                        processed += 1
 
-            # Solo avanzamos el offset tras procesar el update sin errores transitorios.
+            # Avanzamos el offset por update para que un botón fallido no atasque el bot.
             if isinstance(update_id, int):
                 self._offsets[track] = update_id + 1
         return processed
@@ -438,7 +446,7 @@ class TelegramNotifier:
             f"Pago verificado: {verified}\n"
             f"Propuestas actuales: {bids}"
         )
-        await self._answer_callback(track, callback_id, summary[:195], show_alert=True)
+        await self._answer_callback_safe(track, callback_id, summary[:195], show_alert=True)
         return True
 
     async def _handle_regen_callback(
@@ -482,18 +490,28 @@ class TelegramNotifier:
             return False
 
         if message_id is not None:
-            await self._api_call(
-                track,
-                "editMessageText",
-                {
-                    "chat_id": chat_id,
-                    "message_id": message_id,
-                    "text": format_opportunity_message(opportunity, new_draft),
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                    "reply_markup": build_inline_keyboard(opportunity),
-                },
-            )
+            try:
+                await self._api_call(
+                    track,
+                    "editMessageText",
+                    {
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "text": format_opportunity_message(opportunity, new_draft),
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                        "reply_markup": build_inline_keyboard(opportunity),
+                    },
+                )
+            except TelegramError as exc:
+                # El borrador ya quedó guardado en BD: un fallo permanente al editar
+                # (p. ej. 400 message to edit not found) no debe reintentar ni pagar otra IA.
+                log.warning(
+                    "telegram.edit_message_error",
+                    opportunity_id=opportunity.id,
+                    message_id=message_id,
+                    error=str(exc),
+                )
 
         await self._answer_callback_safe(
             track, callback_id, f"🔄 Borrador regenerado (rev {new_draft.revision})"
@@ -667,7 +685,10 @@ def _split_html_chunks(html_text: str, max_len: int) -> list[str]:
             current = [line[:max_len]]
             total = len(current[0])
         elif len(line) > max_len:
-            chunks.append(html.escape(line[:max_len]))
+            import re
+
+            plain_line = re.sub(r"<[^>]+>", "", line)[:max_len]
+            chunks.append(html.escape(plain_line))
             current = []
             total = 0
         else:
