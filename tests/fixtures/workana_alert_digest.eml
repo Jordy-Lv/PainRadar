@@ -1,0 +1,45 @@
+From: Workana Alertas <no-reply@workana.com>
+To: dev@example.com
+Subject: Workana - Nuevos proyectos para tu perfil
+Date: Fri, 21 Aug 2026 13:20:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="wk-boundary-01"
+
+--wk-boundary-01
+Content-Type: text/plain; charset="utf-8"
+
+Nuevos proyectos publicados:
+1) Pipeline ETL SQL Server a BigQuery
+https://www.workana.com/es/job/pipeline-etl-sql-bigquery?utm_source=alert
+Presupuesto: USD 500 - 1.000 | Habilidades: Python, SQL Server, BigQuery
+
+--wk-boundary-01
+Content-Type: text/html; charset="utf-8"
+
+<html>
+  <body>
+    <div class="job-card">
+      <h2>
+        <a href="https://www.workana.com/es/job/pipeline-etl-sql-bigquery?utm_source=email&amp;utm_campaign=daily">
+          Pipeline ETL de SQL Server a BigQuery
+        </a>
+      </h2>
+      <p>Necesitamos automatizar la extracción nocturna de 25 tablas hacia BigQuery con validación.</p>
+      <p>Presupuesto: USD 500 - 1.000 · Propuestas: 3 · País: Colombia</p>
+      <p>Habilidades: Python, SQL Server, BigQuery, ETL.</p>
+      <a href="https://www.workana.com/es/job/pipeline-etl-sql-bigquery?utm_source=cta">Ver proyecto</a>
+    </div>
+    <div class="job-card">
+      <h2>
+        <a href="https://www.workana.com/job/api-fastapi-integracion-erp?ref=mail">
+          Desarrollo API FastAPI para integración ERP
+        </a>
+      </h2>
+      <p>Integración bidireccional vía webhooks y cola Redis con tests.</p>
+      <p>Presupuesto: USD 30 - 45 / hora · Propuestas: 1 · País: Chile</p>
+      <p>Habilidades: Python, FastAPI, Redis, Docker.</p>
+    </div>
+  </body>
+</html>
+
+--wk-boundary-01--
