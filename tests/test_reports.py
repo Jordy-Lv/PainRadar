@@ -167,6 +167,39 @@ def test_reporte_ventas_y_discovery_sin_assessment(
     assert by_v["automatizacion"].captured == 1
 
 
+def test_reporte_ventas_convierte_divisas_a_usd(
+    session: Session, profiles: Profiles
+) -> None:
+    src = Source(
+        name="freelancer",
+        track=Track.SALES,
+        enabled=True,
+        poll_interval_seconds=180,
+        config_json={},
+    )
+    session.add(src)
+    session.flush()
+
+    opp = _seed_opp(
+        session,
+        src,
+        ext_id="inr-rep-1",
+        title="Proyecto PostgreSQL",
+        status=OutcomeStatus.NEW,
+        with_assessment=False,
+        budget_min=1000.0,
+        budget_max=1000.0,
+        is_hourly=False,
+    )
+    opp.currency = "INR"
+    session.flush()
+
+    rep = build_sales_report(session, days=7, profiles=profiles, now=NOW)
+    by_v = {v.vertical: v for v in rep.by_vertical}
+    # 1000 INR * 0.012 = 12.0 USD
+    assert by_v["datos"].avg_fixed_budget == 12.0
+
+
 @respx.mock
 async def test_reporte_contrib_rastro_publico_y_envio_dos_bots(
     session: Session, profiles: Profiles

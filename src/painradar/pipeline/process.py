@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from painradar.ai.classifier import ClassificationOutput, Classifier
 from painradar.ai.client import AIError, AINotConfigured, AnthropicClient
@@ -63,6 +63,11 @@ def select_pending_opportunities(
     """Oportunidades aún en estado `new` (o sin fila `outcome` por legado)."""
     stmt = (
         select(Opportunity)
+        .options(
+            selectinload(Opportunity.assessment),
+            selectinload(Opportunity.drafts),
+            selectinload(Opportunity.outcome),
+        )
         .outerjoin(Outcome, Outcome.opportunity_id == Opportunity.id)
         .where(or_(Outcome.id.is_(None), Outcome.status == OutcomeStatus.NEW))
         .order_by(Opportunity.published_at.desc(), Opportunity.id.desc())
@@ -174,6 +179,13 @@ async def _process_single(
         stats.passed_rules += 1
     else:
         if not assessment.passed_rules:
+            if opportunity.outcome is None or opportunity.outcome.status == OutcomeStatus.NEW:
+                mark_outcome_discarded(
+                    opportunity,
+                    assessment.rule_reason or "descartada por reglas",
+                    now=now,
+                )
+                session.commit()
             stats.discarded_rules += 1
             return
         # La antigüedad depende del reloj: una oportunidad que pasó reglas hace días
@@ -186,7 +198,7 @@ async def _process_single(
                 stats.discarded_rules += 1
                 if not dry_run:
                     mark_outcome_discarded(opportunity, stale.reason, now=now)
-                    session.flush()
+                    session.commit()
                     log.info(
                         "pipeline.descarte_antiguedad_reanudacion",
                         opportunity_id=opportunity.id,
@@ -237,7 +249,7 @@ async def _process_single(
             # Persistir el descarte: si quedara en `new` se reseleccionaría en cada
             # ciclo y los reportes la omitirían.
             mark_outcome_discarded(opportunity, reject_reason, now=now)
-            session.flush()
+            session.commit()
             stats.discarded_ai += 1
             return
 

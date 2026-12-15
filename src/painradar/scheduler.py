@@ -75,6 +75,7 @@ async def poll_source_job(
     repo_cache: GithubRepoCache | None = None,
     ai_client: AnthropicClient | None = None,
     notifier: TelegramNotifier | None = None,
+    track_locks: dict[Track, asyncio.Lock] | None = None,
     limit: int = 50,
 ) -> tuple[IngestResult, ProcessStats | None]:
     """Ejecuta un ciclo aislado para una fuente concreta."""
@@ -87,17 +88,32 @@ async def poll_source_job(
 
     proc_stats: ProcessStats | None = None
     if settings.mode == "live" and ingest_res.ok and ingest_res.new > 0:
-        with session_scope_fn() as session:
-            proc_stats = await process_pending_opportunities(
-                session,
-                settings=settings,
-                profiles=profiles,
-                repo_cache=repo_cache,
-                ai_client=ai_client,
-                notifier=notifier,
-                track=adapter.track,
-                limit=max(limit, ingest_res.new),
-            )
+        lock = track_locks.get(adapter.track) if track_locks else None
+        if lock is not None:
+            async with lock:
+                with session_scope_fn() as session:
+                    proc_stats = await process_pending_opportunities(
+                        session,
+                        settings=settings,
+                        profiles=profiles,
+                        repo_cache=repo_cache,
+                        ai_client=ai_client,
+                        notifier=notifier,
+                        track=adapter.track,
+                        limit=max(limit, ingest_res.new),
+                    )
+        else:
+            with session_scope_fn() as session:
+                proc_stats = await process_pending_opportunities(
+                    session,
+                    settings=settings,
+                    profiles=profiles,
+                    repo_cache=repo_cache,
+                    ai_client=ai_client,
+                    notifier=notifier,
+                    track=adapter.track,
+                    limit=max(limit, ingest_res.new),
+                )
 
     return ingest_res, proc_stats
 
@@ -242,11 +258,13 @@ def build_scheduler(
     repo_cache: GithubRepoCache,
     ai_client: AnthropicClient,
     notifier: TelegramNotifier,
+    track_locks: dict[Track, asyncio.Lock] | None = None,
     session_scope_fn: SessionScopeFn = session_scope,
     limit: int = 50,
 ) -> AsyncIOScheduler:
     """Construye el `AsyncIOScheduler` registrando solo las fuentes con credenciales."""
     scheduler = AsyncIOScheduler(timezone=UTC)
+    locks = track_locks or {Track.SALES: asyncio.Lock(), Track.CONTRIB: asyncio.Lock()}
 
     for name in sorted(ADAPTERS):
         adapter = _make_adapter(name, settings=settings, profiles=profiles)
@@ -269,6 +287,7 @@ def build_scheduler(
                 "repo_cache": repo_cache,
                 "ai_client": ai_client,
                 "notifier": notifier,
+                "track_locks": locks,
                 "limit": limit,
             },
             max_instances=1,
@@ -348,6 +367,7 @@ async def run_forever(
     repo_cache = GithubRepoCache(settings=cfg)
     ai_client = AnthropicClient(settings=cfg)
     notifier = TelegramNotifier(settings=cfg)
+    track_locks = {Track.SALES: asyncio.Lock(), Track.CONTRIB: asyncio.Lock()}
 
     scheduler = build_scheduler(
         settings=cfg,
@@ -355,17 +375,19 @@ async def run_forever(
         repo_cache=repo_cache,
         ai_client=ai_client,
         notifier=notifier,
+        track_locks=track_locks,
         limit=limit,
     )
-    scheduler.start()
-    log.info("scheduler.iniciado", mode=cfg.mode, jobs=len(scheduler.get_jobs()))
 
     try:
+        # Pasada inicial aislada antes de activar el planificador para evitar solapamientos.
         for name in sorted(ADAPTERS):
             adapter = _make_adapter(name, settings=cfg, profiles=prof)
             ok = adapter.is_configured()
             await adapter.aclose()
-            if ok:
+            if not ok:
+                continue
+            try:
                 await poll_source_job(
                     name,
                     settings=cfg,
@@ -373,13 +395,19 @@ async def run_forever(
                     repo_cache=repo_cache,
                     ai_client=ai_client,
                     notifier=notifier,
+                    track_locks=track_locks,
                     limit=limit,
                 )
+            except Exception as exc:
+                log.error("scheduler.inicio_fuente_error", source=name, error=str(exc))
 
+        scheduler.start()
+        log.info("scheduler.iniciado", mode=cfg.mode, jobs=len(scheduler.get_jobs()))
         stop_event = asyncio.Event()
         await stop_event.wait()
     finally:
-        scheduler.shutdown(wait=False)
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
         await repo_cache.aclose()
         await ai_client.aclose()
         await notifier.aclose()

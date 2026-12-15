@@ -114,6 +114,8 @@ class GithubRepoCache:
             return None
 
         self._cache[key] = (raw_stars, ref_now + self._ttl)
+        if len(self._cache) > 2000:
+            self._cache = {k: v for k, v in self._cache.items() if ref_now < v[1]}
         return raw_stars
 
 

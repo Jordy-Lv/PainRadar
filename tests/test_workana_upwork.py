@@ -125,3 +125,48 @@ async def test_upwork_intercambia_oauth_y_normaliza_fijo_y_horario(
     assert hourly.budget_min == 35.0
     assert hourly.budget_max == 55.0
     assert hourly.client_payment_verified is False
+
+
+@respx.mock
+async def test_upwork_refresca_token_ante_401(profiles: Profiles) -> None:
+    token_route = respx.post(TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": "upw-new-tok",
+                "refresh_token": "upw-rot-ref",
+                "expires_in": 3600,
+            },
+        )
+    )
+    gql_route = respx.post(f"https://api.upwork.com{GRAPHQL_PATH}").mock(
+        side_effect=[
+            httpx.Response(401, text="expired"),
+            httpx.Response(200, json=load_fixture("upwork_graphql_jobs")),
+        ]
+    )
+
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        upwork_access_token="upw-stale-tok",
+        upwork_refresh_token="upw-old-ref",
+        upwork_client_id="cid",
+        upwork_client_secret="csecret",
+        database_url="sqlite://",
+    )
+    adapter = UpworkAdapter(settings=cfg, profiles=profiles)
+    items = await adapter.fetch(limit=5)
+    await adapter.aclose()
+
+    assert token_route.call_count == 1
+    assert gql_route.call_count == 2
+    assert gql_route.calls[1].request.headers["Authorization"] == "Bearer upw-new-tok"
+    assert len(items) == 2
+
+
+def test_workana_parsea_numeros_mixtos_y_presupuesto_unico() -> None:
+    from painradar.sources.workana import _parse_budget, _parse_number
+
+    assert _parse_number("1,250.50") == 1250.5
+    assert _parse_number("1.250,50") == 1250.5
+    assert _parse_budget("Presupuesto: USD 500 para MVP") == (500.0, 500.0, False)

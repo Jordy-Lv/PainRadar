@@ -101,10 +101,18 @@ class TelegramNotifier:
                 f"{response.text[:200]}"
             )
 
-        body: dict[str, Any] = response.json()
-        if not body.get("ok"):
+        try:
+            body: dict[str, Any] = response.json()
+        except ValueError as exc:
             raise TelegramError(
-                f"telegram ({track}) fallo lógico en {method}: {body.get('description')}"
+                f"telegram ({track}) devolvió cuerpo no JSON en {method}: "
+                f"{response.text[:200]}"
+            ) from exc
+
+        if not isinstance(body, dict) or not body.get("ok"):
+            desc = body.get("description") if isinstance(body, dict) else "respuesta inválida"
+            raise TelegramError(
+                f"telegram ({track}) fallo lógico en {method}: {desc}"
             )
         return body.get("result")
 
@@ -115,12 +123,13 @@ class TelegramNotifier:
             raise TelegramNotConfigured(
                 f"Faltan credenciales de Telegram para el carril {track}"
             )
+        safe_text = _truncate_html_lines(html_text, MAX_TELEGRAM_TEXT)
         result = await self._api_call(
             track,
             "sendMessage",
             {
                 "chat_id": chat_id,
-                "text": html_text[:MAX_TELEGRAM_TEXT],
+                "text": safe_text,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
             },
@@ -209,9 +218,6 @@ class TelegramNotifier:
             if not isinstance(upd, dict):
                 continue
             update_id = upd.get("update_id")
-            if isinstance(update_id, int):
-                self._offsets[track] = update_id + 1
-
             cb = upd.get("callback_query")
             if isinstance(cb, dict):
                 with session_scope_fn() as session:
@@ -224,6 +230,10 @@ class TelegramNotifier:
                     )
                     if handled:
                         processed += 1
+
+            # Solo avanzamos el offset tras procesar el update sin errores transitorios.
+            if isinstance(update_id, int):
+                self._offsets[track] = update_id + 1
         return processed
 
     async def handle_callback_query(
@@ -405,6 +415,9 @@ class TelegramNotifier:
                 ai_client,
                 profiles=profiles or get_profiles(),
             )
+            # Confirmamos antes de las llamadas HTTP a Telegram para liberar el lock SQLite
+            # y conservar el borrador ya pagado aunque `editMessageText` falle.
+            session.commit()
         except AIError as exc:
             log.error("telegram.regen_error", opportunity_id=opportunity.id, error=str(exc))
             await self._answer_callback(
@@ -534,7 +547,8 @@ def format_opportunity_message(opportunity: Opportunity, draft: Draft) -> str:
 
     header_lines.append(f'🔗 <a href="{url}">{title}</a>')
     if assessment and assessment.reasoning:
-        header_lines.append(f"💡 {html.escape(assessment.reasoning)}")
+        reasoning_short = assessment.reasoning[:700]
+        header_lines.append(f"💡 {html.escape(reasoning_short)}")
 
     rate_hint = (
         f" · Tarifa sug.: ${draft.suggested_rate:.0f}"
@@ -545,12 +559,46 @@ def format_opportunity_message(opportunity: Opportunity, draft: Draft) -> str:
 
     prefix = "\n".join(header_lines) + "\n<pre>"
     suffix = "</pre>"
-    budget_chars = max(200, MAX_TELEGRAM_TEXT - len(prefix) - len(suffix))
-    raw_body = draft.body
-    if len(raw_body) > budget_chars:
-        raw_body = raw_body[: budget_chars - 3] + "..."
+    available = max(0, MAX_TELEGRAM_TEXT - len(prefix) - len(suffix))
+    escaped_body = _escape_fitting(draft.body, available)
+    return f"{prefix}{escaped_body}{suffix}"
 
-    return f"{prefix}{html.escape(raw_body)}{suffix}"
+
+def _escape_fitting(raw_text: str, max_escaped_len: int) -> str:
+    """Escapa HTML garantizando que el resultado no supere `max_escaped_len`."""
+    if max_escaped_len <= 0:
+        return ""
+    full = html.escape(raw_text)
+    if len(full) <= max_escaped_len:
+        return full
+    lo, hi = 0, len(raw_text)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = html.escape(raw_text[:mid].rstrip() + "...")
+        if len(candidate) <= max_escaped_len:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _truncate_html_lines(html_text: str, max_len: int) -> str:
+    """Recorta por líneas completas para no partir etiquetas HTML abiertas."""
+    if len(html_text) <= max_len:
+        return html_text
+    kept: list[str] = []
+    total = 0
+    for line in html_text.splitlines():
+        add_len = len(line) + (1 if kept else 0)
+        if total + add_len > max_len:
+            break
+        kept.append(line)
+        total += add_len
+    if kept:
+        return "\n".join(kept)
+    return html.escape(html_text[:max_len])
 
 
 def _format_budget(opportunity: Opportunity) -> str:

@@ -152,10 +152,11 @@ def build_sales_report(
 
         ref_budget = _reference_budget(opp)
         if ref_budget is not None:
+            budget_usd = prof.sales.filtros.to_usd(ref_budget, opp.currency)
             if opp.is_hourly:
-                vert_hourly.setdefault(vertical, []).append(ref_budget)
+                vert_hourly.setdefault(vertical, []).append(budget_usd)
             else:
-                vert_fixed.setdefault(vertical, []).append(ref_budget)
+                vert_fixed.setdefault(vertical, []).append(budget_usd)
 
     ordered_verts = _ordered_vertical_keys(prof, vert_captured)
     by_vertical = [

@@ -11,7 +11,9 @@ Ninguno publica nada: solo persisten filas versionadas (`revision`) en `draft`.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy.orm import Session
 
 from painradar.ai.client import AnthropicClient, LLMCallResult
@@ -24,7 +26,7 @@ log = get_logger(__name__)
 
 
 class DraftOutput(BaseModel):
-    body: str = Field(min_length=10)
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10)]
     angle: str | None = None
     suggested_rate: float | None = None
 

@@ -111,9 +111,9 @@ class UpworkAdapter(HttpSourceAdapter):
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    async def _ensure_token(self) -> str:
+    async def _ensure_token(self, *, force_refresh: bool = False) -> str:
         now = datetime.now(tz=UTC)
-        if self._token and (
+        if not force_refresh and self._token and (
             self._token_expires_at is None or now < self._token_expires_at
         ):
             return self._token
@@ -124,34 +124,44 @@ class UpworkAdapter(HttpSourceAdapter):
             )
 
         form_data: dict[str, str] = {}
-        if self.settings.upwork_refresh_token:
+        refresh_tok = getattr(self, "_refresh_token", None) or self.settings.upwork_refresh_token
+        if refresh_tok:
             form_data["grant_type"] = "refresh_token"
-            form_data["refresh_token"] = self.settings.upwork_refresh_token
+            form_data["refresh_token"] = refresh_tok
         else:
             form_data["grant_type"] = "client_credentials"
 
-        async with httpx.AsyncClient(timeout=20.0) as auth_client:
-            response = await auth_client.post(
-                TOKEN_URL,
-                data=form_data,
-                auth=(
-                    self.settings.upwork_client_id,
-                    self.settings.upwork_client_secret,
-                ),
-                headers={"User-Agent": "painradar/0.1"},
-            )
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as auth_client:
+                response = await auth_client.post(
+                    TOKEN_URL,
+                    data=form_data,
+                    auth=(
+                        self.settings.upwork_client_id,
+                        self.settings.upwork_client_secret,
+                    ),
+                    headers={"User-Agent": "painradar/0.1"},
+                )
+        except httpx.HTTPError as exc:
+            raise SourceError(f"upwork: error de red al obtener token — {exc}") from exc
 
         if response.status_code != 200:
             raise SourceError(
                 f"upwork: token HTTP {response.status_code} — {response.text[:200]}"
             )
 
-        payload = response.json()
-        access_token = payload.get("access_token")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SourceError("upwork: respuesta OAuth2 no es JSON válido") from exc
+
+        access_token = payload.get("access_token") if isinstance(payload, dict) else None
         if not access_token:
             raise SourceError("upwork: respuesta OAuth2 sin access_token")
 
         self._token = str(access_token)
+        if payload.get("refresh_token"):
+            self._refresh_token = str(payload["refresh_token"])
         expires_in = int(payload.get("expires_in", 3600))
         self._token_expires_at = now + timedelta(seconds=expires_in * 0.9)
         await self.aclose()
@@ -205,17 +215,31 @@ class UpworkAdapter(HttpSourceAdapter):
     async def _post_graphql(
         self, query: str, variables: dict[str, Any]
     ) -> dict[str, Any]:
-        client = await self._get_client()
         last_error: Exception | None = None
+        refreshed_on_401 = False
 
         for attempt in range(self.max_retries):
+            client = await self._get_client()
             try:
                 response = await client.post(
                     GRAPHQL_PATH, json={"query": query, "variables": variables}
                 )
             except httpx.HTTPError as exc:
                 last_error = exc
-                await self._sleep_backoff(attempt)
+                if attempt + 1 < self.max_retries:
+                    await self._sleep_backoff(attempt)
+                continue
+
+            if (
+                response.status_code == 401
+                and not refreshed_on_401
+                and self.settings.upwork_client_id
+                and self.settings.upwork_client_secret
+            ):
+                refreshed_on_401 = True
+                self._token = None
+                self._token_expires_at = None
+                await self._ensure_token(force_refresh=True)
                 continue
 
             if response.status_code in RETRYABLE_STATUS:
@@ -227,8 +251,9 @@ class UpworkAdapter(HttpSourceAdapter):
                     attempt=attempt + 1,
                     retry_after=retry_after,
                 )
-                await self._sleep_backoff(attempt, retry_after)
                 last_error = SourceError(f"{self.name}: HTTP {response.status_code}")
+                if attempt + 1 < self.max_retries:
+                    await self._sleep_backoff(attempt, retry_after)
                 continue
 
             if response.status_code >= 400:
@@ -237,7 +262,13 @@ class UpworkAdapter(HttpSourceAdapter):
                     f"{response.text[:200]}"
                 )
 
-            data: dict[str, Any] = response.json()
+            try:
+                data: dict[str, Any] = response.json()
+            except ValueError as exc:
+                raise SourceError(
+                    f"{self.name}: respuesta GraphQL no es JSON válido"
+                ) from exc
+
             if data.get("errors") and not data.get("data"):
                 raise SourceError(f"{self.name}: GraphQL errors — {data['errors']}")
             return data

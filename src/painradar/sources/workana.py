@@ -163,7 +163,10 @@ class WorkanaAdapter:
         messages: list[bytes] = []
         try:
             conn.login(user, password)
-            status, _ = conn.select(self.settings.imap_folder, readonly=True)
+            folder = self.settings.imap_folder.strip()
+            if " " in folder and not (folder.startswith('"') and folder.endswith('"')):
+                folder = f'"{folder}"'
+            status, _ = conn.select(folder, readonly=True)
             if status != "OK":
                 raise SourceError(
                     f"workana no pudo abrir carpeta {self.settings.imap_folder}"
@@ -208,11 +211,11 @@ class WorkanaAdapter:
                 # Ignora enlaces secundarios como "Ver proyecto" si ya capturamos el slug.
                 if slug in items:
                     continue
-                next_pos = (
-                    matches[idx + 1].start()
-                    if idx + 1 < len(matches)
-                    else min(len(html_body), match.end() + 1800)
-                )
+                next_pos = min(len(html_body), match.end() + 1800)
+                for later in matches[idx + 1 :]:
+                    if later.group(1).strip() != slug:
+                        next_pos = later.start()
+                        break
                 snippet = _clean_text(html_body[match.end() : next_pos])
                 title = (
                     anchor_title
@@ -284,13 +287,20 @@ class WorkanaAdapter:
         )
 
 
+def _decode_safe(payload: bytes, charset: str | None) -> str:
+    try:
+        return payload.decode(charset or "utf-8", errors="replace")
+    except LookupError:
+        return payload.decode("utf-8", errors="replace")
+
+
 def _decode_mime_header(raw_header: str | None) -> str:
     if not raw_header:
         return ""
     chunks: list[str] = []
     for part, enc in decode_header(raw_header):
         if isinstance(part, bytes):
-            chunks.append(part.decode(enc or "utf-8", errors="replace"))
+            chunks.append(_decode_safe(part, enc))
         else:
             chunks.append(str(part))
     return "".join(chunks).strip()
@@ -319,7 +329,7 @@ def _extract_bodies(msg: Message) -> tuple[str, str]:
         if not isinstance(payload, bytes):
             continue
         charset = part.get_content_charset() or "utf-8"
-        decoded = payload.decode(charset, errors="replace")
+        decoded = _decode_safe(payload, charset)
         if ctype == "text/html":
             html_parts.append(decoded)
         elif ctype == "text/plain":
@@ -360,8 +370,13 @@ def _parse_number(raw: str) -> float | None:
     token = raw.strip()
     if not token:
         return None
+    if "," in token and "." in token:
+        if token.rfind(".") > token.rfind(","):
+            token = token.replace(",", "")
+        else:
+            token = token.replace(".", "").replace(",", ".")
     # Soporta miles con punto (1.000) o coma (1,000) cuando hay 3 dígitos finales.
-    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", token):
+    elif re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", token):
         token = token.replace(".", "").replace(",", "")
     else:
         token = token.replace(",", ".")
@@ -369,6 +384,12 @@ def _parse_number(raw: str) -> float | None:
         return float(token)
     except ValueError:
         return None
+
+
+_SINGLE_FIXED_BUDGET_RE = re.compile(
+    r"(?:presupuesto|budget)\s*:?\s*(?:USD|US\$|\$)\s*([\d.,]+)",
+    re.IGNORECASE,
+)
 
 
 def _parse_budget(text: str) -> tuple[float | None, float | None, bool | None]:
@@ -391,6 +412,11 @@ def _parse_budget(text: str) -> tuple[float | None, float | None, bool | None]:
     m_over = _OVER_BUDGET_RE.search(text)
     if m_over:
         return _parse_number(m_over.group(1)), None, False
+
+    m_single = _SINGLE_FIXED_BUDGET_RE.search(text)
+    if m_single:
+        amt = _parse_number(m_single.group(1))
+        return amt, amt, False
 
     return None, None, None
 

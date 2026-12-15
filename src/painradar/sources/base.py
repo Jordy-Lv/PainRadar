@@ -105,7 +105,8 @@ class HttpSourceAdapter:
                 response = await client.get(path, params=params)
             except httpx.HTTPError as exc:
                 last_error = exc
-                await self._sleep_backoff(attempt)
+                if attempt + 1 < self.max_retries:
+                    await self._sleep_backoff(attempt)
                 continue
 
             if response.status_code in RETRYABLE_STATUS:
@@ -117,8 +118,9 @@ class HttpSourceAdapter:
                     attempt=attempt + 1,
                     retry_after=retry_after,
                 )
-                await self._sleep_backoff(attempt, retry_after)
                 last_error = SourceError(f"{self.name}: HTTP {response.status_code}")
+                if attempt + 1 < self.max_retries:
+                    await self._sleep_backoff(attempt, retry_after)
                 continue
 
             if response.status_code >= 400:

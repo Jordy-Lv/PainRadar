@@ -235,3 +235,14 @@ async def test_callback_rechaza_chat_id_no_autorizado(session: Session) -> None:
     assert ai_route.call_count == 0
     assert opp_s.outcome is not None
     assert opp_s.outcome.status == OutcomeStatus.NEW
+
+
+def test_formato_telegram_respeta_limite_tras_escapar_html(session: Session) -> None:
+    from painradar.notify.telegram import MAX_TELEGRAM_TEXT, format_opportunity_message
+
+    opp_c, draft_c = _create_ready_opp(session, Track.CONTRIB)
+    draft_c.body = "x < y & z > w\n" * 400
+    msg = format_opportunity_message(opp_c, draft_c)
+
+    assert len(msg) <= MAX_TELEGRAM_TEXT
+    assert msg.endswith("</pre>")

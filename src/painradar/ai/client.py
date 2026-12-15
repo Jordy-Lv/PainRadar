@@ -145,7 +145,8 @@ class AnthropicClient:
                 response = await client.post(MESSAGES_PATH, json=payload)
             except httpx.HTTPError as exc:
                 last_error = exc
-                await _sleep_backoff(attempt)
+                if attempt + 1 < self.max_retries:
+                    await _sleep_backoff(attempt)
                 continue
 
             if response.status_code in RETRYABLE_STATUS:
@@ -156,8 +157,9 @@ class AnthropicClient:
                     attempt=attempt + 1,
                     retry_after=retry_after,
                 )
-                await _sleep_backoff(attempt, retry_after)
                 last_error = AIError(f"Anthropic HTTP {response.status_code}")
+                if attempt + 1 < self.max_retries:
+                    await _sleep_backoff(attempt, retry_after)
                 continue
 
             if response.status_code >= 400:
