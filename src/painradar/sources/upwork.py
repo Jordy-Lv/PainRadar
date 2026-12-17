@@ -9,6 +9,7 @@ Soporta dos modos de autenticación OAuth2 sin tocar código:
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -99,45 +100,34 @@ class UpworkAdapter(HttpSourceAdapter):
         super().__init__(client=client)
 
     def load_oauth_state(self, state: Any) -> None:
-        """Restaura tokens OAuth2 rotados desde almacenamiento persistente."""
+        """Restaura el refresh_token OAuth2 rotado desde almacenamiento persistente."""
         if not isinstance(state, dict):
             return
-        cfg_cid = self.settings.upwork_client_id or ""
-        if state.get("configured_client_id", "") != cfg_cid:
-            return
-        cfg_rt = self.settings.upwork_refresh_token or ""
-        refresh_matches = state.get("configured_refresh_token", "") == cfg_rt
-        if refresh_matches and state.get("refresh_token"):
-            self._refresh_token = str(state["refresh_token"])
-        cfg_at = self.settings.upwork_access_token or ""
-        if (
-            refresh_matches
-            and state.get("configured_access_token", "") == cfg_at
-            and state.get("access_token")
+        if state.get("configured_client_id_sha256") != _sha256_str(
+            self.settings.upwork_client_id or ""
         ):
-            raw_exp = state.get("expires_at")
-            if isinstance(raw_exp, str) and raw_exp:
-                try:
-                    exp = datetime.fromisoformat(raw_exp)
-                    if exp.tzinfo is None:
-                        exp = exp.replace(tzinfo=UTC)
-                    if datetime.now(tz=UTC) < exp:
-                        self._token = str(state["access_token"])
-                        self._token_expires_at = exp
-                except ValueError:
-                    pass
+            return
+        if state.get("configured_refresh_token_sha256") != _sha256_str(
+            self.settings.upwork_refresh_token or ""
+        ):
+            return
+        if state.get("refresh_token"):
+            self._refresh_token = str(state["refresh_token"])
 
     def export_oauth_state(self) -> dict[str, Any]:
-        """Serializa el estado OAuth2 actual para persistirlo entre ejecuciones."""
+        """Serializa solo el refresh_token rotado (sin guardar access_token en BD)."""
+        cfg_rt = self.settings.upwork_refresh_token or ""
+        rotated_rt = (
+            self._refresh_token
+            if self._refresh_token and self._refresh_token != cfg_rt
+            else None
+        )
         return {
-            "configured_client_id": self.settings.upwork_client_id or "",
-            "configured_refresh_token": self.settings.upwork_refresh_token or "",
-            "configured_access_token": self.settings.upwork_access_token or "",
-            "refresh_token": self._refresh_token,
-            "access_token": self._token,
-            "expires_at": (
-                self._token_expires_at.isoformat() if self._token_expires_at else None
+            "configured_client_id_sha256": _sha256_str(
+                self.settings.upwork_client_id or ""
             ),
+            "configured_refresh_token_sha256": _sha256_str(cfg_rt),
+            "refresh_token": rotated_rt,
         }
 
     def is_configured(self) -> bool:
@@ -434,6 +424,10 @@ def _parse_iso(value: Any) -> datetime:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return datetime.now(tz=UTC)
+
+
+def _sha256_str(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _extract_failed_edge_indices(errors: Any) -> set[int]:

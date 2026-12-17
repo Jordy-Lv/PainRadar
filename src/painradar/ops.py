@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import sqlite3
 import threading
 from dataclasses import dataclass, field
@@ -71,7 +73,14 @@ def sqlite_file_path_from_url(database_url: str) -> Path | None:
     db = (parsed.database or "").strip()
     if not db or db == ":memory:":
         return None
-    uri_mode = str(parsed.query.get("uri", "")).strip().lower() in ("1", "true", "yes", "on")
+    uri_mode = str(parsed.query.get("uri", "")).strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+        "y",
+        "t",
+    )
     if uri_mode and db.startswith("file:"):
         uri_parsed = urlparse(db)
         mode_q = str(parsed.query.get("mode", "")).strip().lower()
@@ -295,7 +304,11 @@ def backup_sqlite(
             dst_conn = None
             src_conn.close()
             src_conn = None
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_path, 0o600)
             tmp_path.replace(final_path)
+            with contextlib.suppress(OSError):
+                os.chmod(final_path, 0o600)
             size_bytes = final_path.stat().st_size
         except Exception:
             if dst_conn is not None:

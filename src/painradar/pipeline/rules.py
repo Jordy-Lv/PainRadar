@@ -349,7 +349,12 @@ def record_rule_decision(
             assessment.vertical = decision.vertical
 
     if not decision.passed:
-        mark_outcome_discarded(opportunity, decision.reason, now=ref_now)
+        session.refresh(opportunity, ["outcome"])
+        if (
+            opportunity.outcome is None
+            or opportunity.outcome.status == OutcomeStatus.NEW
+        ):
+            mark_outcome_discarded(opportunity, decision.reason, now=ref_now)
 
     session.flush()
     return assessment

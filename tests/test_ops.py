@@ -215,6 +215,12 @@ def test_sqlite_uri_backup_reloj_atras_y_salud_sin_last_fetch(
     uri_path = sqlite_file_path_from_url("sqlite:///file:/tmp/my%20db.sqlite?uri=true&mode=rwc")
     assert uri_path is not None
     assert uri_path.as_posix().endswith("tmp/my db.sqlite")
+    uri_y = sqlite_file_path_from_url("sqlite:///file:/tmp/my%20db.sqlite?uri=y")
+    assert uri_y is not None
+    assert uri_y.as_posix().endswith("tmp/my db.sqlite")
+    uri_t = sqlite_file_path_from_url("sqlite:///file:/tmp/my%20db.sqlite?uri=t")
+    assert uri_t is not None
+    assert uri_t.as_posix().endswith("tmp/my db.sqlite")
     plain_file_prefix = sqlite_file_path_from_url("sqlite:///file:literal.db")
     assert plain_file_prefix is not None
     assert plain_file_prefix.name == "file:literal.db"

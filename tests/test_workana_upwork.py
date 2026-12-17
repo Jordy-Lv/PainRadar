@@ -353,10 +353,9 @@ async def test_upwork_errores_parciales_y_rotacion_refresh_token(
     from painradar.models import Source
 
     src_row = session.execute(select(Source).where(Source.name == "upwork")).scalar_one()
-    oauth = dict(src_row.config_json["oauth"])
-    oauth["expires_at"] = "2020-01-01T00:00:00+00:00"
-    src_row.config_json = {**src_row.config_json, "oauth": oauth}
-    session.flush()
+    oauth = src_row.config_json["oauth"]
+    assert "access_token" not in oauth
+    assert oauth["refresh_token"] == "rt-rotated-2"
 
     a2 = UpworkAdapter(settings=cfg, profiles=profiles)
     res2 = await ingest_source(session, a2, limit=10)
