@@ -44,6 +44,10 @@ class SourceAdapter(Protocol):
         """Trae lo más reciente, ya normalizado. No escribe en la base."""
         ...
 
+    async def aclose(self) -> None:
+        """Libera recursos de red si los hubiera."""
+        ...
+
 
 class HttpSourceAdapter:
     """Base con reintentos y backoff exponencial para fuentes sobre HTTP.
@@ -101,7 +105,8 @@ class HttpSourceAdapter:
                 response = await client.get(path, params=params)
             except httpx.HTTPError as exc:
                 last_error = exc
-                await self._sleep_backoff(attempt)
+                if attempt + 1 < self.max_retries:
+                    await self._sleep_backoff(attempt)
                 continue
 
             if response.status_code in RETRYABLE_STATUS:
@@ -113,8 +118,9 @@ class HttpSourceAdapter:
                     attempt=attempt + 1,
                     retry_after=retry_after,
                 )
-                await self._sleep_backoff(attempt, retry_after)
                 last_error = SourceError(f"{self.name}: HTTP {response.status_code}")
+                if attempt + 1 < self.max_retries:
+                    await self._sleep_backoff(attempt, retry_after)
                 continue
 
             if response.status_code >= 400:

@@ -82,7 +82,7 @@ class RedditAdapter(HttpSourceAdapter):
             raise SourceError(f"reddit: token HTTP {response.status_code} — {response.text[:200]}")
 
         payload = response.json()
-        self._token = payload["access_token"]
+        self._token = str(payload["access_token"])
         expires_in = int(payload.get("expires_in", 3600))
         # Se renueva al 90% de la vida del token, sin esperar al fallo.
         self._token_expires_at = now + timedelta(seconds=expires_in * 0.9)

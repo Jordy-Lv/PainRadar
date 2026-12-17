@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import functools
+import math
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -25,10 +26,15 @@ class Settings(BaseSettings):
     freelancer_oauth_token: str | None = None
     freelancer_env: Literal["prod", "sandbox"] = "prod"
     imap_host: str | None = None
+    imap_port: int = 993
     imap_user: str | None = None
     imap_password: str | None = None
+    imap_folder: str = "INBOX"
+    imap_lookback_days: int = 3
     upwork_client_id: str | None = None
     upwork_client_secret: str | None = None
+    upwork_access_token: str | None = None
+    upwork_refresh_token: str | None = None
 
     # track contrib
     github_token: str | None = None
@@ -39,12 +45,24 @@ class Settings(BaseSettings):
 
     # ia
     anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-haiku-4-5-20251001"
 
     # dos bots: uno vende, otro ayuda
     telegram_sales_bot_token: str | None = None
     telegram_sales_chat_id: str | None = None
     telegram_contrib_bot_token: str | None = None
     telegram_contrib_chat_id: str | None = None
+    telegram_poll_seconds: int = 10
+    weekly_report_enabled: bool = True
+    weekly_report_day: str = "sun"
+    weekly_report_hour_utc: int = Field(default=20, ge=0, le=23)
+
+    # operacion y despliegue (fase 4)
+    backup_enabled: bool = True
+    backup_dir: Path = Path("data/backups")
+    backup_retain_count: int = Field(default=7, ge=1)
+    backup_hour_utc: int = Field(default=3, ge=0, le=23)
+    health_max_stale_factor: float = Field(default=3.0, ge=1.0)
 
     database_url: str = "sqlite:///data/painradar.db"
     mode: Literal["discovery", "live"] = "discovery"
@@ -68,12 +86,52 @@ class Vertical(BaseModel):
     tarifa_min_usd: float | None = None
 
 
+DEFAULT_USD_RATES: dict[str, float] = {
+    "USD": 1.0,
+    "EUR": 1.08,
+    "GBP": 1.27,
+    "CAD": 0.72,
+    "AUD": 0.65,
+    "INR": 0.012,
+    "BRL": 0.18,
+    "MXN": 0.05,
+    "COP": 0.00024,
+    "ARS": 0.001,
+}
+
+
 class SalesFilters(BaseModel):
     presupuesto_min_usd: float = 0
     max_propuestas_existentes: int = 999
     paises_excluidos: list[str] = Field(default_factory=list)
     keywords_veto: list[str] = Field(default_factory=list)
     max_antiguedad_horas: float = 24
+    min_fit_score: int = Field(default=3, ge=1, le=5)
+    min_quality_score: int = Field(default=3, ge=1, le=5)
+    tasas_usd: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_USD_RATES))
+
+    @field_validator("tasas_usd")
+    @classmethod
+    def _validate_tasas_usd(cls, rates: dict[str, float]) -> dict[str, float]:
+        for code, rate in rates.items():
+            if not math.isfinite(rate) or rate <= 0:
+                raise ValueError(f"Tasa USD inválida para {code}: {rate}")
+        return rates
+
+    def to_usd(self, amount: float, currency: str | None) -> float:
+        """Convierte un importe a USD usando `tasas_usd` (o nominal si no está)."""
+        converted = self.to_usd_strict(amount, currency)
+        return amount if converted is None else converted
+
+    def to_usd_strict(self, amount: float, currency: str | None) -> float | None:
+        """Convierte a USD o devuelve `None` si la divisa no tiene tasa configurada."""
+        if not currency:
+            return amount
+        code = currency.strip().upper()
+        for k, rate in self.tasas_usd.items():
+            if k.strip().upper() == code and rate > 0:
+                return amount * rate
+        return None
 
 
 class ContribFilters(BaseModel):
@@ -84,6 +142,8 @@ class ContribFilters(BaseModel):
     solo_sin_responder: bool = True
     max_esfuerzo_horas: float = 2.0
     keywords_veto: list[str] = Field(default_factory=list)
+    min_fit_score: int = Field(default=3, ge=1, le=5)
+    min_quality_score: int = Field(default=3, ge=1, le=5)
 
 
 class GithubTargets(BaseModel):

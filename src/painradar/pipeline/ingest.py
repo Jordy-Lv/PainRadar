@@ -18,8 +18,8 @@ from painradar.models import Opportunity, Outcome, Source
 from painradar.models.enums import OutcomeStatus
 from painradar.models.schemas import NormalizedOpportunity
 from painradar.pipeline.dedupe import filter_new
-from painradar.sources import DEFAULT_POLL_INTERVALS, HttpSourceAdapter
-from painradar.sources.base import SourceError, SourceNotConfigured
+from painradar.sources import DEFAULT_POLL_INTERVALS
+from painradar.sources.base import SourceAdapter, SourceError, SourceNotConfigured
 
 log = get_logger(__name__)
 
@@ -38,7 +38,7 @@ class IngestResult:
         return self.error is None
 
 
-def get_or_create_source(session: Session, adapter: HttpSourceAdapter) -> Source:
+def get_or_create_source(session: Session, adapter: SourceAdapter) -> Source:
     source = session.execute(select(Source).where(Source.name == adapter.name)).scalar_one_or_none()
     if source is None:
         source = Source(
@@ -99,13 +99,36 @@ def persist(
 
 async def ingest_source(
     session: Session,
-    adapter: HttpSourceAdapter,
+    adapter: SourceAdapter,
     limit: int = 50,
     *,
     dry_run: bool = False,
 ) -> IngestResult:
     """Un ciclo completo de una fuente. Nunca lanza: devuelve el error dentro."""
     result = IngestResult(source=adapter.name)
+    source: Source | None = None
+
+    if not dry_run and hasattr(adapter, "load_oauth_state") and adapter.is_configured():
+        try:
+            existing_src = session.execute(
+                select(Source).where(Source.name == adapter.name)
+            ).scalar_one_or_none()
+            if existing_src is not None:
+                cfg_json = (
+                    existing_src.config_json
+                    if isinstance(existing_src.config_json, dict)
+                    else {}
+                )
+                adapter.load_oauth_state(cfg_json.get("oauth"))
+                source = existing_src
+        except Exception as db_exc:
+            session.rollback()
+            source = None
+            log.warning(
+                "ingesta.carga_oauth_error",
+                source=adapter.name,
+                error=str(db_exc),
+            )
 
     try:
         items = await adapter.fetch(limit=limit)
@@ -115,6 +138,19 @@ async def ingest_source(
         return result
     except SourceError as exc:
         result.error = str(exc)
+        if not dry_run:
+            try:
+                source = source or get_or_create_source(session, adapter)
+                source.last_fetch_at = datetime.now(tz=UTC)
+                _save_adapter_oauth_state(source, adapter)
+                session.flush()
+            except Exception as db_exc:
+                session.rollback()
+                log.warning(
+                    "ingesta.registro_fallo_error",
+                    source=adapter.name,
+                    error=str(db_exc),
+                )
         log.error("ingesta.fallo", source=adapter.name, error=str(exc))
         return result
 
@@ -125,8 +161,9 @@ async def ingest_source(
         result.new = len(items)
         return result
 
-    source = get_or_create_source(session, adapter)
+    source = source or get_or_create_source(session, adapter)
     source.last_fetch_at = datetime.now(tz=UTC)
+    _save_adapter_oauth_state(source, adapter)
 
     fresh = filter_new(session, items, {adapter.name: source.id})
     result.new = len(fresh)
@@ -144,3 +181,11 @@ async def ingest_source(
         duplicados=result.duplicates,
     )
     return result
+
+
+def _save_adapter_oauth_state(source: Source, adapter: SourceAdapter) -> None:
+    if not hasattr(adapter, "export_oauth_state"):
+        return
+    cfg_json = dict(source.config_json) if isinstance(source.config_json, dict) else {}
+    cfg_json["oauth"] = adapter.export_oauth_state()
+    source.config_json = cfg_json

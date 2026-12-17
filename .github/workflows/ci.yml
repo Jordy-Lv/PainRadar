@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Instalar Python y dependencias
+        run: uv sync --frozen
+
+      - name: Ruff
+        run: uv run ruff check src/ tests/ scripts/
+
+      - name: Mypy strict
+        run: uv run mypy
+
+      - name: Pytest (sin red)
+        run: uv run pytest
+
+      - name: Setup Node.js para OpenSpec
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: OpenSpec strict validation
+        run: npx --yes @fission-ai/openspec@1.12.0 validate --all --strict
